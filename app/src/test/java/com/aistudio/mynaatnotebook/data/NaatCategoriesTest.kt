@@ -18,6 +18,7 @@ class NaatCategoriesTest {
             " Salam " to NaatCategories.SALAM,
             "qasida" to NaatCategories.QASIDA,
             "NASHEED" to NaatCategories.NASHEED,
+            "nazm" to NaatCategories.NAZM,
             "my kalam" to NaatCategories.MY_KALAM,
             "OTHERS" to NaatCategories.OTHERS,
             "Hamd-o-Naat" to NaatCategories.NAAT,

@@ -33,6 +33,7 @@ object CategoryDisplay {
             NaatCategories.SALAM -> R.string.category_name_salam
             NaatCategories.QASIDA -> R.string.category_name_qasida
             NaatCategories.NASHEED -> R.string.category_name_nasheed
+            NaatCategories.NAZM -> R.string.category_name_nazm
             NaatCategories.MY_KALAM -> R.string.category_name_my_kalam
             else -> R.string.category_name_others
         }

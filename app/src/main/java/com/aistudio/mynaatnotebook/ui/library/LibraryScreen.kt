@@ -418,6 +418,11 @@ fun LibraryScreen(
                 val zulfiqarPainter = painterResource(R.drawable.ic_cat_zulfiqar)
                 val scrollPainter = painterResource(R.drawable.ic_cat_scroll)
                 val wavesPainter = painterResource(R.drawable.ic_cat_waves)
+                // Nazm: a written poem (one theme, connected couplets) — no new
+                // custom vector needed. Like Hamd (MenuBook), My Kalam (Edit)
+                // and Others (MoreHoriz), it uses a Material icon: Article, a
+                // page of text. Nasheed keeps its music-waveform vector.
+                val nazmPainter = rememberVectorPainter(Icons.Default.Article)
                 val editPainter = rememberVectorPainter(Icons.Default.Edit)
                 val moreHorizPainter = rememberVectorPainter(Icons.Default.MoreHoriz)
                 // Audit 05 L3: the icon map is stable — don't rebuild
@@ -430,6 +435,7 @@ fun LibraryScreen(
                     NaatCategories.SALAM to skylinePainter,
                     NaatCategories.QASIDA to scrollPainter,
                     NaatCategories.NASHEED to wavesPainter,
+                    NaatCategories.NAZM to nazmPainter,
                     NaatCategories.MY_KALAM to editPainter,
                     NaatCategories.OTHERS to moreHorizPainter
                     )

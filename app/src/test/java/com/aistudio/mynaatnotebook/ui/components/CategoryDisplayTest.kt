@@ -8,7 +8,7 @@ import org.junit.Test
 class CategoryDisplayTest {
 
     @Test
-    fun `all eight canonical stored values map to their own resource ids`() {
+    fun `all nine canonical stored values map to their own resource ids`() {
         val matrix = mapOf(
             "Naat" to R.string.category_name_naat,
             "Hamd" to R.string.category_name_hamd,
@@ -16,6 +16,7 @@ class CategoryDisplayTest {
             "Salam" to R.string.category_name_salam,
             "Qasida" to R.string.category_name_qasida,
             "Nasheed" to R.string.category_name_nasheed,
+            "Nazm" to R.string.category_name_nazm,
             "My Kalam" to R.string.category_name_my_kalam,
             "Others" to R.string.category_name_others
         )
