@@ -21,11 +21,12 @@ object NaatCategories {
     const val SALAM = "Salam"
     const val QASIDA = "Qasida"
     const val NASHEED = "Nasheed"
+    const val NAZM = "Nazm"
     const val MY_KALAM = "My Kalam"
     const val OTHERS = "Others"
 
     /** Order shown in the folder grid and in the add/edit dropdown. */
-    val ALL: List<String> = listOf(NAAT, HAMD, MANQABAT, SALAM, QASIDA, NASHEED, MY_KALAM, OTHERS)
+    val ALL: List<String> = listOf(NAAT, HAMD, MANQABAT, SALAM, QASIDA, NASHEED, NAZM, MY_KALAM, OTHERS)
 
     /** Pre-selected category when adding a brand-new entry. */
     val DEFAULT: String = NAAT
