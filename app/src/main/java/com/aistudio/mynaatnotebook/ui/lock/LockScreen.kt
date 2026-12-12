@@ -240,8 +240,18 @@ fun LockScreen(
                                     LockRingGrey,
                                     CircleShape
                                 )
-                                .background(MaterialTheme.colorScheme.background)
-                        )
+                                .background(MaterialTheme.colorScheme.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (dotFilled) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.onBackground)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -332,7 +342,7 @@ fun LockScreen(
                                             .fillMaxSize()
                                             .background(
                                                 brush = Brush.radialGradient(
-                                                    0.0f to Color.White.copy(alpha = 0.20f),
+                                                    0.0f to MaterialTheme.colorScheme.onBackground.copy(alpha = 0.20f),
                                                     1.0f to Color.Transparent
                                                 ),
                                                 shape = CircleShape

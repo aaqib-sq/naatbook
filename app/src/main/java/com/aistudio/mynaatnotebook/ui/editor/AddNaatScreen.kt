@@ -103,7 +103,7 @@ import com.aistudio.mynaatnotebook.ui.components.RecordingVuMeter
 import com.aistudio.mynaatnotebook.ui.components.formatTime
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveColor
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
 import com.aistudio.mynaatnotebook.viewmodel.EditorAttachmentDraft
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
@@ -140,6 +140,7 @@ fun AddNaatModal(
             .imePadding()
     ) {
         val listState = rememberLazyListState()
+        var showTitleError by remember { mutableStateOf(false) }
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
@@ -147,13 +148,24 @@ fun AddNaatModal(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item(key = "header") { EditorHeader(viewModel, onClose) }
-            item(key = "metadata") { EditorMetadataSection(viewModel, settingsViewModel, listState) }
+            item(key = "metadata") {
+                EditorMetadataSection(
+                    viewModel = viewModel,
+                    settingsViewModel = settingsViewModel,
+                    listState = listState,
+                    showTitleError = showTitleError,
+                    onClearTitleError = { showTitleError = false }
+                )
+            }
             item(key = "audio") { EditorAudioSection(viewModel) }
             item(key = "bottom-space") { Spacer(Modifier.height(8.dp)) }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            EditorSaveSection(viewModel)
+            EditorSaveSection(
+                viewModel = viewModel,
+                onTitleMissing = { showTitleError = true }
+            )
         }
     }
 }
@@ -200,7 +212,9 @@ private fun limitTitleWords(value: String): String {
 private fun EditorMetadataSection(
     viewModel: NaatViewModel,
     settingsViewModel: SettingsViewModel,
-    listState: LazyListState
+    listState: LazyListState,
+    showTitleError: Boolean,
+    onClearTitleError: () -> Unit
 ) {
     val context = LocalContext.current
     val metadata by viewModel.editorMetadata.collectAsStateWithLifecycle()
@@ -227,8 +241,15 @@ private fun EditorMetadataSection(
             EditorCardLabel(stringResource(R.string.editor_details_title))
             TextField(
                 value = metadata.title,
-                onValueChange = { value -> viewModel.updateDraft { it.copy(title = limitTitleWords(value)) } },
+                onValueChange = { value ->
+                    if (value.isNotBlank()) onClearTitleError()
+                    viewModel.updateDraft { it.copy(title = limitTitleWords(value)) }
+                },
                 label = { Text(stringResource(R.string.editor_title_label)) },
+                isError = showTitleError && metadata.title.isBlank(),
+                supportingText = if (showTitleError && metadata.title.isBlank()) {
+                    { Text(stringResource(R.string.editor_title_required), color = destructiveColor()) }
+                } else null,
                 modifier = Modifier.fillMaxWidth().testTag("add_naat_title"),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 singleLine = true,
@@ -618,7 +639,7 @@ private fun RemoveAudioConfirmDialog(
             TextButton(
                 onClick = onConfirm,
                 modifier = Modifier.testTag("remove_audio_confirm")
-            ) { Text(confirmText, color = HighContrastRed) }
+            ) { Text(confirmText, color = destructiveColor()) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
@@ -718,7 +739,7 @@ private fun EditorAudioSection(viewModel: NaatViewModel) {
                         )
                         AudioAttachmentPreview(path, viewModel)
                         IconButton(onClick = { confirmRemoveFilePath = path }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_linked_cd), tint = HighContrastRed)
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_linked_cd), tint = destructiveColor())
                         }
                     }
                 }
@@ -785,7 +806,7 @@ private fun ExistingAttachments(
                 }
                 AudioAttachmentPreview(path, viewModel)
                 IconButton(onClick = { confirmRemove = secondary }) {
-                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_attachment_cd), tint = HighContrastRed)
+                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_attachment_cd), tint = destructiveColor())
                 }
             }
         }
@@ -808,7 +829,7 @@ private fun BrowseAudioButton(
         // the cancel control — a huge copy no longer traps the user.
         onClick = { if (isAttaching) onCancelAttach() else onClick() },
         enabled = enabled || isAttaching,
-        modifier = modifier.height(48.dp).testTag("link_external_file_btn"),
+        modifier = modifier.heightIn(min = 48.dp).testTag("link_external_file_btn"),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)),
         colors = ButtonDefaults.outlinedButtonColors(
@@ -898,7 +919,7 @@ private fun RecorderControls(
                 ) { Text(if (state == RecordingState.RECORDING) stringResource(R.string.common_pause) else stringResource(R.string.editor_resume)) }
                 Button(
                     onClick = viewModel::stopRecording,
-                    colors = ButtonDefaults.buttonColors(containerColor = HighContrastRed),
+                    colors = ButtonDefaults.buttonColors(containerColor = destructiveColor(), contentColor = Color.White),
                     modifier = Modifier.testTag("stop_recording_btn")
                 ) { Text(stringResource(R.string.editor_finish)) }
             }
@@ -906,7 +927,7 @@ private fun RecorderControls(
                 Icon(
                     if (state == RecordingState.RECORDING) Icons.Default.FiberManualRecord else Icons.Default.Pause,
                     contentDescription = null,
-                    tint = if (state == RecordingState.RECORDING) HighContrastRed else secondaryTextColor(),
+                    tint = if (state == RecordingState.RECORDING) destructiveColor() else secondaryTextColor(),
                     modifier = Modifier.size(14.dp)
                 )
                 Text(formatTime(elapsed.toInt()), fontWeight = FontWeight.Bold,
@@ -925,7 +946,7 @@ private fun RecorderControls(
                             if (hasExistingRecorded) confirmRecord = true
                             else permission.launch(android.Manifest.permission.RECORD_AUDIO)
                         },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("start_recording_btn"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("start_recording_btn"),
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(
                             1.dp, MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f)
@@ -980,7 +1001,7 @@ private fun RecorderControls(
                     TextButton(
                         onClick = { confirmDiscard = true },
                         modifier = Modifier.testTag("discard_recording_btn")
-                    ) { Text(stringResource(R.string.common_discard), color = HighContrastRed) }
+                    ) { Text(stringResource(R.string.common_discard), color = destructiveColor()) }
                     IconButton(
                         // Audit fix: re-record used to call startRecording
                         // directly, silently deleting the finished take. It now
@@ -1004,7 +1025,10 @@ private fun RecorderControls(
 }
 
 @Composable
-private fun EditorSaveSection(viewModel: NaatViewModel) {
+private fun EditorSaveSection(
+    viewModel: NaatViewModel,
+    onTitleMissing: () -> Unit
+) {
     val metadata by viewModel.editorMetadata.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val isAttaching by viewModel.isAttachingFile.collectAsStateWithLifecycle()
@@ -1012,6 +1036,7 @@ private fun EditorSaveSection(viewModel: NaatViewModel) {
     Button(
         onClick = {
             if (metadata.title.isBlank()) {
+                onTitleMissing()
                 Toast.makeText(context, context.getString(R.string.editor_title_required), Toast.LENGTH_SHORT).show()
             } else {
                 Haptics.confirm(context)
@@ -1019,7 +1044,7 @@ private fun EditorSaveSection(viewModel: NaatViewModel) {
             }
         },
         enabled = !isSaving && !isAttaching,
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_notebook_btn")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_notebook_btn")
     ) {
         if (isSaving) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)

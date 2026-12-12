@@ -14,9 +14,17 @@ import androidx.compose.ui.graphics.Color
  * failed WCAG AA small-text contrast on white).
  */
 private val LocalSecondaryText = staticCompositionLocalOf { HighContrastGray }
+private val LocalDestructiveColor = staticCompositionLocalOf { HighContrastRed }
+private val LocalSearchHighlightColor = staticCompositionLocalOf { SearchHighlightBlueDark }
 
 @Composable
 fun secondaryTextColor(): Color = LocalSecondaryText.current
+
+@Composable
+fun destructiveColor(): Color = LocalDestructiveColor.current
+
+@Composable
+fun searchHighlightColor(): Color = LocalSearchHighlightColor.current
 
 private val DarkColorScheme = darkColorScheme(
     primary = DarkText,
@@ -79,7 +87,9 @@ fun MyApplicationTheme(
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
     CompositionLocalProvider(
-        LocalSecondaryText provides if (darkTheme) HighContrastGray else HighContrastGrayLight
+        LocalSecondaryText provides if (darkTheme) HighContrastGray else HighContrastGrayLight,
+        LocalDestructiveColor provides if (darkTheme) HighContrastRed else HighContrastRedLight,
+        LocalSearchHighlightColor provides if (darkTheme) SearchHighlightBlueDark else SearchHighlightBlueLight
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

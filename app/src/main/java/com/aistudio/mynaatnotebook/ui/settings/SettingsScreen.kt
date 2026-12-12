@@ -69,7 +69,7 @@ import com.aistudio.mynaatnotebook.ui.components.fontChoiceLabel
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.reader.ThinSeekBar
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveColor
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.data.CustomFontStore
 import com.aistudio.mynaatnotebook.data.drive.driveBackupEntryCount
@@ -363,7 +363,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveColor()
                                 )
                             }
                         }
@@ -388,7 +388,7 @@ fun SettingsScreen(
                                     Text(
                                         stringResource(texts.first),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (mode == ImportMode.REPLACE) HighContrastRed
+                                        color = if (mode == ImportMode.REPLACE) destructiveColor()
                                                 else MaterialTheme.colorScheme.onBackground
                                     )
                                     Text(
@@ -454,7 +454,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveColor()
                                 )
                             }
                         }
@@ -470,7 +470,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             stringResource(R.string.settings_import_replace_confirm),
-                            color = HighContrastRed
+                            color = destructiveColor()
                         )
                     }
                 },
@@ -618,7 +618,7 @@ fun SettingsScreen(
                 ) {
                     Text(
                         stringResource(R.string.settings_clear_data_confirm),
-                        color = HighContrastRed
+                        color = destructiveColor()
                     )
                 }
             },

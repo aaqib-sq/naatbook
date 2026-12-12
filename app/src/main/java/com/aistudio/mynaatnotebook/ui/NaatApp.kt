@@ -64,7 +64,7 @@ import com.aistudio.mynaatnotebook.ui.settings.PrivacyPolicyScreen
 import com.aistudio.mynaatnotebook.ui.settings.SettingsScreen
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveColor
 import kotlinx.coroutines.flow.collectLatest
 import com.aistudio.mynaatnotebook.ui.lock.LockScreen
 import com.aistudio.mynaatnotebook.viewmodel.BackupViewModel
@@ -473,18 +473,21 @@ fun NaatApp(
                         // dialog's primary (confirm) action now.
                         text = { Text(stringResource(R.string.discard_message)) },
                         confirmButton = {
-                            // Audit TOP 3: park the draft instead of
-                            // destroying it — text, fonts, recording and
-                            // attachment stay on disk for later.
-                            TextButton(
-                                onClick = {
-                                    showDiscardConfirmation = false
-                                    viewModel.keepEditorDraftForLater()
+                            // Stacked 3-action footer prevents horizontal crowding
+                            // at large font scales and separates Discard from safe actions.
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        showDiscardConfirmation = false
+                                        viewModel.keepEditorDraftForLater()
+                                    }
+                                ) { Text(stringResource(R.string.editor_keep_draft)) }
+                                TextButton(onClick = { showDiscardConfirmation = false }) {
+                                    Text(stringResource(R.string.discard_keep_editing))
                                 }
-                            ) { Text(stringResource(R.string.editor_keep_draft)) }
-                        },
-                        dismissButton = {
-                            Row {
                                 TextButton(
                                     onClick = {
                                         showDiscardConfirmation = false
@@ -493,11 +496,8 @@ fun NaatApp(
                                 ) {
                                     Text(
                                         stringResource(R.string.common_discard),
-                                        color = HighContrastRed
+                                        color = destructiveColor()
                                     )
-                                }
-                                TextButton(onClick = { showDiscardConfirmation = false }) {
-                                    Text(stringResource(R.string.discard_keep_editing))
                                 }
                             }
                         }

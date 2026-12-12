@@ -3,6 +3,7 @@ package com.aistudio.mynaatnotebook.ui.components
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import android.widget.Toast
@@ -109,10 +110,18 @@ fun NaatBottomNavigation(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center
             ) {
+                val context = LocalContext.current
+                val animationsEnabled = remember(context) {
+                    Settings.Global.getFloat(
+                        context.contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f
+                    ) > 0f
+                }
                 val fabScale: Float
                 val ringScale: Float
                 val ringAlpha: Float
-                if (showAddPulse) {
+                if (showAddPulse && animationsEnabled) {
                     val pulseTransition = rememberInfiniteTransition(label = "add_pulse")
                     fabScale = pulseTransition.animateFloat(
                         initialValue = 1f,
@@ -143,8 +152,8 @@ fun NaatBottomNavigation(
                     ).value
                 } else {
                     fabScale = 1f
-                    ringScale = 1f
-                    ringAlpha = 0f
+                    ringScale = if (showAddPulse) 1.25f else 1f
+                    ringAlpha = if (showAddPulse) 0.22f else 0f
                 }
                 if (showAddPulse) {
                     Box(
@@ -224,7 +233,7 @@ private fun BottomBarTab(
         }
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) foreground else foreground.copy(alpha = 0.55f)
         )
@@ -322,9 +331,7 @@ fun GlobalMiniPlayer(
             Spacer(modifier = Modifier.width(8.dp))
             IconButton(
                 onClick = { controller.togglePlayPause() },
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("mini_player_play_pause")
+                modifier = Modifier.testTag("mini_player_play_pause")
             ) {
                 if (preparing && !isPlaying) {
                     CircularProgressIndicator(
@@ -347,9 +354,7 @@ fun GlobalMiniPlayer(
             // alone could never remove the bar before.
             IconButton(
                 onClick = { controller.stop() },
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("mini_player_close")
+                modifier = Modifier.testTag("mini_player_close")
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,

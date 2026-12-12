@@ -65,8 +65,8 @@ import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.data.NaatSummary
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
-import com.aistudio.mynaatnotebook.ui.theme.SearchHighlightBlue
+import com.aistudio.mynaatnotebook.ui.theme.destructiveColor
+import com.aistudio.mynaatnotebook.ui.theme.searchHighlightColor
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
 import com.aistudio.mynaatnotebook.viewmodel.normalizeSearchText
@@ -171,7 +171,7 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .border(1.dp, searchBorder, RoundedCornerShape(24.dp))
                 .background(searchBg)
@@ -205,20 +205,19 @@ fun LibraryScreen(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .wrapContentHeight(Alignment.CenterVertically)
+                    .padding(vertical = 10.dp)
                     .testTag("global_search_input"),
                 decorationBox = { innerTextField ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (searchQuery.isEmpty()) {
+                            val hintText = stringResource(R.string.library_search_hint)
+                            val hintIsArabic = usesArabicScript(hintText)
                             Text(
-                                text = stringResource(R.string.library_search_hint),
+                                text = hintText,
                                 color = secondaryTextColor(),
                                 style = MaterialTheme.typography.bodyLarge.copy(
-                                    lineHeight = 20.sp,
-                                    // The hint is always Urdu — always
-                                    // Nastaliq, and never letter-tracked.
-                                    fontFamily = NastaliqFamily,
+                                    lineHeight = if (hintIsArabic) 28.sp else 20.sp,
+                                    fontFamily = if (hintIsArabic) NastaliqFamily else FontFamily.Default,
                                     letterSpacing = 0.sp
                                 ),
                                 maxLines = 1,
@@ -317,7 +316,7 @@ fun LibraryScreen(
                                 TextButton(onClick = { viewModel.discardKeptDraft() }) {
                                     Text(
                                         stringResource(R.string.common_discard),
-                                        color = HighContrastRed
+                                        color = destructiveColor()
                                     )
                                 }
                             }
@@ -668,18 +667,19 @@ fun LibraryScreen(
                 Row(
                     modifier = Modifier
                         .padding(start = 48.dp, bottom = 8.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable { viewModel.setFavoritesOnly(false) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .testTag("folder_favorites_chip"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Default.Favorite,
                         contentDescription = null,
-                        tint = HighContrastRed,
-                        modifier = Modifier.size(13.dp)
+                        tint = destructiveColor(),
+                        modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
@@ -814,7 +814,7 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.library_deleting))
                     } else {
-                        Text(stringResource(R.string.common_delete), color = HighContrastRed)
+                        Text(stringResource(R.string.common_delete), color = destructiveColor())
                     }
                 }
             },
@@ -1070,7 +1070,7 @@ fun RecentNaatCard(
                     // uppercased or letter-tracked (both break Arabic joining).
                     text = categoryName,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.sp,
+                        fontSize = 12.sp,
                         // Audit 06 L4: synthetic Bold muddies Arabic-script
                         // joins; the chip is Bold only for Latin names.
                         fontWeight = if (usesArabicScript(categoryName)) {
@@ -1301,8 +1301,9 @@ fun NaatRowItem(
     val titleRange = remember(searchQuery, naat.title) {
         if (searchQuery.isNotBlank()) findFoldedMatchRange(naat.title, searchQuery) else null
     }
-    val titleText = remember(searchQuery, naat.title, titleRange) {
-        highlightedText(naat.title, titleRange, SearchHighlightBlue)
+    val highlightBlue = searchHighlightColor()
+    val titleText = remember(searchQuery, naat.title, titleRange, highlightBlue) {
+        highlightedText(naat.title, titleRange, highlightBlue)
     }
     val lyricsSnippetText = remember(searchQuery, naat.lyrics, titleRange) {
         if (searchQuery.isNotBlank() && titleRange == null) {
@@ -1387,7 +1388,7 @@ fun NaatRowItem(
                         text = highlightedText(
                             lyricsSnippetText.first,
                             lyricsSnippetText.second,
-                            SearchHighlightBlue
+                            highlightBlue
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = secondaryTextColor(),
@@ -1423,8 +1424,7 @@ fun NaatRowItem(
                 // long-press the card — both open Edit / Favorite / Delete.
                 Box {
                     IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(32.dp)
+                        onClick = { menuOpen = true }
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -1450,7 +1450,7 @@ fun NaatRowItem(
                                 Icon(
                                     if (naat.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = if (naat.isFavorite) HighContrastRed else MaterialTheme.colorScheme.onBackground
+                                    tint = if (naat.isFavorite) destructiveColor() else MaterialTheme.colorScheme.onBackground
                                 )
                             },
                             onClick = { menuOpen = false; Haptics.favoriteTick(context); onFavoriteClick() }

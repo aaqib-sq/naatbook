@@ -29,13 +29,18 @@ val DarkAccent = Color(0xFFE5E5E5)
 val DarkSurface = Color(0xFF121212)
 val DarkBorder = Color(0xFF1F1F1F)
 
-// Favorite tint and highlight
+// Favorite tint and destructive actions: theme-aware for WCAG AA contrast.
+// Dark theme keeps #FF3B30 (5.92:1 on black, 5.28:1 on #121212); light theme
+// uses #C62828 (5.62:1 on white, 4.63:1 on #E9E9E9). Use destructiveColor().
 val HighContrastRed = Color(0xFFFF3B30)
+val HighContrastRedLight = Color(0xFFC62828)
 
-// Search highlight (owner-chosen 2026-11-12): Brandeis Blue #0074FF.
-// The exact searched span in a title / lyrics snippet is drawn in this
-// blue, in both themes. It is the only non-monochrome colour in the app.
+// Search highlight: theme-aware blue steps preserving the owner's blue accent
+// while meeting WCAG AA (>= 4.5:1) on both light and dark card surfaces.
+// Use searchHighlightColor() at call sites.
 val SearchHighlightBlue = Color(0xFF0074FF)
+val SearchHighlightBlueLight = Color(0xFF005FCC)
+val SearchHighlightBlueDark = Color(0xFF4DA3FF)
 
 // Secondary text: theme-aware. The single dark value (#8E8E93) passed on
 // black but failed AA on white, so light theme gets a darker step while

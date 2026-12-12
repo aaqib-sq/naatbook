@@ -190,7 +190,7 @@ fun FontPickerDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 12.dp)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("import_font_btn"),
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(

@@ -155,7 +155,7 @@
     <string name="reader_audio_missing">Audio file is missing</string>
     <string name="reader_poet">Poet: %1$s</string>
     <string name="reader_unknown_poet">Unknown Poet</string>
-    <string name="reader_favorite_cd">Favourite</string>
+    <string name="reader_favorite_cd">Favorite</string>
     <string name="reader_immersive_enter_cd">Enter full screen reader</string>
     <string name="reader_immersive_exit_cd">Exit full screen reader</string>
     <string name="reader_font_size_cd">Font size</string>
@@ -195,7 +195,7 @@
         <item quantity="one">%1$d result</item>
         <item quantity="other">%1$d results</item>
     </plurals>
-    <string name="library_empty_favorites">No favorites yet.\nStar any entry with the heart icon to see it here.</string>
+    <string name="library_empty_favorites">No favorites yet.\nTap the heart icon on any entry to see it here.</string>
     <string name="library_empty_search">No matches found.\nTry a different title, poet, or lyric phrase.</string>
     <string name="library_back_cd">Back to folders</string>
     <string name="library_empty_folder">No entries in this folder yet.\nTap (+) below to add your first entry!</string>
@@ -204,7 +204,7 @@
     <string name="library_by_poet">By %1$s</string>
     <string name="library_recorded_cd">Recorded Audio Note Available</string>
     <string name="library_linked_cd">Linked MP3 Available</string>
-    <string name="library_favorite_toggle_cd">Favourite</string>
+    <string name="library_favorite_toggle_cd">Favorite</string>
     <string name="library_delete_cd">Delete</string>
 
     <!-- Editor -->

@@ -107,8 +107,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -128,7 +132,7 @@ import com.aistudio.mynaatnotebook.data.NaatEntity
 import com.aistudio.mynaatnotebook.ui.components.formatTime
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveColor
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
 import com.aistudio.mynaatnotebook.viewmodel.SettingsViewModel
@@ -610,6 +614,7 @@ private fun ReaderTopBar(
                                 val raw = 12f + f * 24f
                                 onFontSizeChange((raw * 2f).roundToInt() / 2f)
                             },
+                            contentDescription = stringResource(R.string.reader_text_size_label),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -640,6 +645,7 @@ private fun ReaderTopBar(
                                 onFractionChange = { f ->
                                     onScrollSpeedChange(((1f + f * 1f) * 2f).roundToInt() / 2f)
                                 },
+                                contentDescription = stringResource(R.string.reader_scroll_speed_label),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             // Audit 03 L13: the slider had no readout —
@@ -693,7 +699,7 @@ private fun ReaderTopBar(
                             Icon(
                                 if (naat.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = null,
-                                tint = if (naat.isFavorite) HighContrastRed else MaterialTheme.colorScheme.onBackground
+                                tint = if (naat.isFavorite) destructiveColor() else MaterialTheme.colorScheme.onBackground
                             )
                         },
                         onClick = { overflowOpen = false; Haptics.favoriteTick(readerContext); onToggleFavorite() },
@@ -763,7 +769,8 @@ private fun ReaderTopBar(
 fun ThinSeekBar(
     fraction: Float,
     onFractionChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentDescription: String = ""
 ) {
     var widthPx by remember { mutableStateOf(0) }
     val clamped = fraction.coerceIn(0f, 1f)
@@ -771,6 +778,16 @@ fun ThinSeekBar(
     Box(
         modifier = modifier
             .height(48.dp)
+            .semantics(mergeDescendants = true) {
+                if (contentDescription.isNotEmpty()) {
+                    this.contentDescription = contentDescription
+                }
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                setProgress { target ->
+                    onFractionChange(target.coerceIn(0f, 1f))
+                    true
+                }
+            }
             .onSizeChanged { widthPx = it.width }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -1037,7 +1054,7 @@ private fun ReaderAudioControls(
                                 ).show()
                             }
                         },
-                        modifier = Modifier.size(40.dp).testTag("reader_audio_switch")
+                        modifier = Modifier.testTag("reader_audio_switch")
                     ) {
                         Icon(
                             if (selectedType == "recorded") Icons.Default.Mic else Icons.Default.MusicNote,
@@ -1069,7 +1086,7 @@ private fun ReaderAudioControls(
             IconButton(
                 onClick = { controller.skipBackward() },
                 enabled = ownsSelected,
-                modifier = Modifier.size(40.dp).testTag("reader_skip_back")
+                modifier = Modifier.testTag("reader_skip_back")
             ) {
                 Icon(
                     Icons.Default.Replay10,
@@ -1114,7 +1131,7 @@ private fun ReaderAudioControls(
             IconButton(
                 onClick = { controller.skipForward() },
                 enabled = ownsSelected,
-                modifier = Modifier.size(40.dp).testTag("reader_skip_forward")
+                modifier = Modifier.testTag("reader_skip_forward")
             ) {
                 Icon(
                     Icons.Default.Forward10,
@@ -1127,6 +1144,7 @@ private fun ReaderAudioControls(
                 onFractionChange = { f ->
                     if (duration > 0) controller.seekTo((f * duration).toInt())
                 },
+                contentDescription = "${formatTime(position)} / ${formatTime(duration)}",
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("reader_audio_seekbar")
             )
             Text(
@@ -1145,7 +1163,7 @@ private fun ReaderAudioControls(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(40.dp).testTag("reader_more_btn")
+                    modifier = Modifier.testTag("reader_more_btn")
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
