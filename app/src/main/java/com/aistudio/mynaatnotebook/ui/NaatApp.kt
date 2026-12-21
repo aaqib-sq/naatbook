@@ -2,10 +2,24 @@ package com.aistudio.mynaatnotebook.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
@@ -19,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -55,6 +70,7 @@ import androidx.navigation.compose.rememberNavController
 import com.aistudio.mynaatnotebook.data.NaatEntity
 import com.aistudio.mynaatnotebook.ui.components.GlobalMiniPlayer
 import com.aistudio.mynaatnotebook.ui.components.NaatBottomNavigation
+import com.aistudio.mynaatnotebook.ui.components.rememberReducedMotion
 import com.aistudio.mynaatnotebook.ui.editor.NonDismissibleEditorSheet
 import com.aistudio.mynaatnotebook.ui.library.LibraryScreen
 import com.aistudio.mynaatnotebook.ui.onboarding.OnboardingScreen
@@ -107,6 +123,13 @@ fun NaatApp(
     val currentRoute = backStackEntry?.destination?.route
 
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
+    val reducedMotion = rememberReducedMotion()
+    // Floating bottom chrome only reserves space when it will actually
+    // draw: the nav pill at Home, or the mini-player while audio lives.
+    val miniPlayerSession by viewModel.playbackController.hasActiveSession
+        .collectAsStateWithLifecycle()
+    val miniPlayerEntry by viewModel.playbackController.nowPlaying
+        .collectAsStateWithLifecycle()
     // First-run pulse gate: the live category counts, summed. Empty map =
     // empty library = pulse on; the moment the first entry lands, the sum
     // goes above zero and the pulse stops by itself.
@@ -336,7 +359,19 @@ fun NaatApp(
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground,
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    snackbarHost = {
+                        SnackbarHost(hostState = snackbarHostState) { data ->
+                            // Themed to the monochrome identity (audit:
+                            // stock snackbar/dialog surfaces broke it).
+                            Snackbar(
+                                snackbarData = data,
+                                shape = MaterialTheme.shapes.large,
+                                containerColor = MaterialTheme.colorScheme.inverseSurface,
+                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                actionColor = MaterialTheme.colorScheme.inverseOnSurface
+                            )
+                        }
+                    },
                     bottomBar = {
                         // The mini player shows on Home and on the Privacy /
                         // Contact screens (Arena X5): opening those used to
@@ -345,11 +380,53 @@ fun NaatApp(
                         // reader is still excluded — it has its own audio
                         // controls, and the anti-bleed rule stops playback
                         // when switching entries.
-                        val showMiniPlayer = atHome ||
+                        val showMiniPlayer = (atHome ||
                             currentRoute == NaatRoutes.PRIVACY ||
-                            currentRoute == NaatRoutes.CONTACT
-                        if (showMiniPlayer) {
-                            Column {
+                            currentRoute == NaatRoutes.CONTACT) &&
+                            miniPlayerSession && miniPlayerEntry != null
+                        // Floating chrome: inset from the screen edges
+                        // so the nav pill and mini-player hover above
+                        // the page instead of forming two solid bars
+                        // stacked edge to edge (audit finding).
+                        // Jerk audit 2026-12-21: the pills used to pop
+                        // in/out and the Scaffold content padding
+                        // jumped with them (mini-player start/stop,
+                        // reader open/back). Each pill now expands/
+                        // shrinks + fades and the chrome padding
+                        // tweens, so content glides instead of jumping.
+                        val chromeVisible = showMiniPlayer || atHome
+                        val chromeTopPad by animateDpAsState(
+                            targetValue = if (chromeVisible) 6.dp else 0.dp,
+                            animationSpec = tween(if (reducedMotion) 0 else 240),
+                            label = "chrome_top_pad"
+                        )
+                        val chromeBottomPad by animateDpAsState(
+                            targetValue = if (chromeVisible) 12.dp else 0.dp,
+                            animationSpec = tween(if (reducedMotion) 0 else 240),
+                            label = "chrome_bottom_pad"
+                        )
+                        val pillEnter = if (reducedMotion) {
+                            fadeIn(tween(0))
+                        } else {
+                            expandVertically(tween(240)) + fadeIn(tween(240))
+                        }
+                        val pillExit = if (reducedMotion) {
+                            fadeOut(tween(0))
+                        } else {
+                            shrinkVertically(tween(220)) + fadeOut(tween(160))
+                        }
+                        Column(
+                            modifier = Modifier.padding(
+                                start = 16.dp, end = 16.dp,
+                                top = chromeTopPad, bottom = chromeBottomPad
+                            )
+                        ) {
+                            AnimatedVisibility(
+                                visible = showMiniPlayer,
+                                enter = pillEnter,
+                                exit = pillExit
+                            ) {
+                              Column {
                                 GlobalMiniPlayer(
                                     viewModel = viewModel,
                                     titleFontChoice = titleFontChoice,
@@ -364,7 +441,20 @@ fun NaatApp(
                                         }
                                     }
                                 )
-                                if (atHome) {
+                                // Gap to the nav pill, animated with it.
+                                val gap by animateDpAsState(
+                                    targetValue = if (atHome) 8.dp else 0.dp,
+                                    animationSpec = tween(if (reducedMotion) 0 else 240),
+                                    label = "chrome_gap"
+                                )
+                                Spacer(modifier = Modifier.height(gap))
+                              }
+                            }
+                            AnimatedVisibility(
+                                visible = atHome,
+                                enter = pillEnter,
+                                exit = pillExit
+                            ) {
                                     NaatBottomNavigation(
                                         currentTab = currentTab,
                                         onTabSelected = { tab ->
@@ -373,7 +463,6 @@ fun NaatApp(
                                         onAddRequested = ::openAdd,
                                         showAddPulse = categoryCounts.values.sum() == 0
                                     )
-                                }
                             }
                         }
                     }
@@ -385,16 +474,70 @@ fun NaatApp(
                             .fillMaxSize()
                             .padding(innerPadding)
                             .background(MaterialTheme.colorScheme.background),
-                        enterTransition = { EnterTransition.None },
-                        exitTransition = { ExitTransition.None },
-                        popEnterTransition = { EnterTransition.None },
-                        popExitTransition = { ExitTransition.None }
+                        // Motion system (audit: every navigation was a
+                        // hard cut — the main "jerky, not premium" cause).
+                        // Forward: new screen slides in from the right
+                        // with a fade; Back reverses it, so the spatial
+                        // relationship list -> reader -> back is visible.
+                        // Animator scale 0 keeps the old instant cuts.
+                        enterTransition = {
+                            if (reducedMotion) EnterTransition.None
+                            else slideInHorizontally(
+                                animationSpec = tween(260),
+                                initialOffsetX = { it / 6 }
+                            ) + fadeIn(animationSpec = tween(260))
+                        },
+                        exitTransition = {
+                            if (reducedMotion) ExitTransition.None
+                            else slideOutHorizontally(
+                                animationSpec = tween(260),
+                                targetOffsetX = { -it / 10 }
+                            ) + fadeOut(animationSpec = tween(200))
+                        },
+                        popEnterTransition = {
+                            if (reducedMotion) EnterTransition.None
+                            else slideInHorizontally(
+                                animationSpec = tween(260),
+                                initialOffsetX = { -it / 10 }
+                            ) + fadeIn(animationSpec = tween(260))
+                        },
+                        popExitTransition = {
+                            if (reducedMotion) ExitTransition.None
+                            else slideOutHorizontally(
+                                animationSpec = tween(260),
+                                targetOffsetX = { it / 6 }
+                            ) + fadeOut(animationSpec = tween(200))
+                        }
                     ) {
                         composable(NaatRoutes.HOME) {
-                            // Top-level tabs switch in-place: no back-stack transaction,
-                            // fade, or simultaneous full-screen composition.
-                            tabStateHolder.SaveableStateProvider(currentTab) {
-                                when (currentTab) {
+                            // Top-level tabs switch in-place (no back-stack
+                            // transaction), with a short directional
+                            // fade+slide so the switch has a defined
+                            // behaviour instead of a hard cut. Direction
+                            // follows tab order; SaveableStateProvider
+                            // keeps each tab's scroll/state alive.
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = {
+                                    if (reducedMotion) {
+                                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                    } else {
+                                        val direction =
+                                            if (targetState > initialState) 1 else -1
+                                        (slideInHorizontally(
+                                            animationSpec = tween(240),
+                                            initialOffsetX = { direction * it / 8 }
+                                        ) + fadeIn(animationSpec = tween(240))) togetherWith
+                                            (slideOutHorizontally(
+                                                animationSpec = tween(240),
+                                                targetOffsetX = { -direction * it / 8 }
+                                            ) + fadeOut(animationSpec = tween(180)))
+                                    }
+                                },
+                                label = "tab_switch"
+                            ) { tab ->
+                            tabStateHolder.SaveableStateProvider(tab) {
+                                when (tab) {
                                     2 -> SettingsScreen(
                                         settingsViewModel,
                                         backupViewModel,
@@ -425,6 +568,7 @@ fun NaatApp(
                                     )
                                 }
                             }
+                            }
                         }
                         composable(NaatRoutes.PRIVACY) {
                             PrivacyPolicyScreen(
@@ -453,11 +597,24 @@ fun NaatApp(
                     }
                 }
 
-                if (showAddModal) {
+                // Editor sheet slides up/down (jerk audit: it used
+                // to teleport in and out). Keep it composed for the
+                // exit slide after showAddModal flips off.
+                var editorRendered by remember { mutableStateOf(false) }
+                LaunchedEffect(showAddModal) {
+                    if (showAddModal) {
+                        editorRendered = true
+                    } else if (editorRendered) {
+                        kotlinx.coroutines.delay(if (reducedMotion) 60L else 260L)
+                        editorRendered = false
+                    }
+                }
+                if (editorRendered) {
                     NonDismissibleEditorSheet(
                         viewModel = viewModel,
                         settingsViewModel = settingsViewModel,
                         discardConfirmationVisible = showDiscardConfirmation,
+                        visible = showAddModal,
                         onRequestClose = ::requestEditorClose
                     )
                 }
@@ -588,7 +745,11 @@ fun NaatApp(
                 // The lock gate loads from the same store: until it has
                 // answered too, the library stays behind the splash even
                 // when the intro is already known.
-                if (onboardingSeen == null || !lockLoaded) {
+                AnimatedVisibility(
+                    visible = onboardingSeen == null || !lockLoaded,
+                    enter = fadeIn(tween(if (reducedMotion) 0 else 200)),
+                    exit = fadeOut(tween(if (reducedMotion) 0 else 220))
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -602,7 +763,14 @@ fun NaatApp(
                             modifier = Modifier.size(84.dp)
                         )
                     }
-                } else if (onboardingSeen == false || introRequested) {
+                }
+                AnimatedVisibility(
+                    visible = onboardingSeen == false || introRequested,
+                    enter = fadeIn(tween(if (reducedMotion) 0 else 240)) +
+                        slideInVertically(tween(if (reducedMotion) 0 else 240)) { it / 24 },
+                    exit = fadeOut(tween(if (reducedMotion) 0 else 220)) +
+                        slideOutVertically(tween(if (reducedMotion) 0 else 220)) { it / 24 }
+                ) {
                     OnboardingScreen(
                         onDone = {
                             introRequested = false
@@ -613,7 +781,11 @@ fun NaatApp(
                 // App lock: opaque topmost overlay. Drawn last in the Box
                 // so it covers the library, reader, and settings alike.
                 // Back is swallowed inside LockScreen itself.
-                if (lockState.enabled && !lockState.unlocked) {
+                AnimatedVisibility(
+                    visible = lockState.enabled && !lockState.unlocked,
+                    enter = fadeIn(tween(if (reducedMotion) 0 else 200)),
+                    exit = fadeOut(tween(if (reducedMotion) 0 else 240))
+                ) {
                     LockScreen(
                         lockViewModel = lockViewModel,
                         driveViewModel = driveViewModel
@@ -636,11 +808,13 @@ private fun AppBackHandler(
     val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
     val favoritesOnly by viewModel.showFavoritesOnly.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchMode by viewModel.searchMode.collectAsStateWithLifecycle()
     val canHandleAppBack = !editorModalVisible && !overlayVisible && (
         currentRoute == NaatRoutes.READER ||
             (currentRoute == NaatRoutes.HOME && currentTab == 2) ||
             (currentRoute == NaatRoutes.HOME && currentTab == 0 &&
-                (selectedFolder != null || favoritesOnly || searchQuery.isNotBlank()))
+                (searchMode || selectedFolder != null || favoritesOnly ||
+                    searchQuery.isNotBlank()))
     )
     BackHandler(enabled = canHandleAppBack) {
         when {
@@ -654,6 +828,10 @@ private fun AppBackHandler(
                 viewModel.selectTab(0)
                 viewModel.resetLibraryToHome()
             }
+            // Search mode exits first, before folder/favorites: Back
+            // leaves the search screen and restores the library as it
+            // was (folder, filter, scroll), query cleared.
+            searchMode -> viewModel.exitSearchMode()
             selectedFolder != null -> viewModel.selectFolder(null)
             favoritesOnly -> viewModel.setFavoritesOnly(false)
             else -> viewModel.setSearchQuery("")

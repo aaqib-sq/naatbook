@@ -40,7 +40,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -59,7 +63,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aistudio.mynaatnotebook.audio.RecordingState
 import com.aistudio.mynaatnotebook.data.NaatCategories
+import com.aistudio.mynaatnotebook.ui.components.GrowMenu
+import com.aistudio.mynaatnotebook.ui.components.GrowMenuItem
 import com.aistudio.mynaatnotebook.ui.components.CategoryDisplay
+import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.searchGlassBorder
+import com.aistudio.mynaatnotebook.ui.components.pressScale
+import com.aistudio.mynaatnotebook.ui.components.rememberReducedMotion
+import com.aistudio.mynaatnotebook.ui.components.raisedTileColor
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.data.NaatSummary
@@ -81,6 +92,18 @@ import kotlinx.coroutines.launch
 import java.io.File
 import com.aistudio.mynaatnotebook.util.Haptics
 
+/** Which library body is on screen, snapshotted for the body
+ *  AnimatedContent: mode 0 = home grid, 1 = results (favorites /
+ *  legacy query list), 2 = inside a folder, 3 = dedicated search.
+ *  The snapshot carries the folder/favorites the body was opened
+ *  with, so the outgoing body keeps its own header and list during
+ *  the exit slide instead of blanking when live state flips first. */
+private data class LibraryBodyState(
+    val mode: Int,
+    val folder: String?,
+    val favorites: Boolean
+)
+
 @Composable
 fun LibraryScreen(
     viewModel: NaatViewModel,
@@ -98,6 +121,7 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchMode by viewModel.searchMode.collectAsStateWithLifecycle()
     val debouncedSearchQuery by viewModel.debouncedSearchQuery.collectAsStateWithLifecycle()
     val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
     val libraryResults by viewModel.libraryResults.collectAsStateWithLifecycle()
@@ -115,6 +139,13 @@ fun LibraryScreen(
     val listMatchesFilter = normalizeSearchText(debouncedSearchQuery) == libraryResults.query &&
         displayedFolder == libraryResults.folder &&
         favoritesOnly == libraryResults.favoritesOnly
+    val bodyState = when {
+        searchMode -> LibraryBodyState(3, null, false)
+        selectedFolder != null -> LibraryBodyState(2, selectedFolder, false)
+        favoritesOnly || debouncedSearchQuery.isNotBlank() ->
+            LibraryBodyState(1, null, favoritesOnly)
+        else -> LibraryBodyState(0, null, false)
+    }
     val isDeleting by viewModel.isDeleting.collectAsStateWithLifecycle()
     // Arena E8: a deliberately parked draft waits here as a banner instead
     // of reopening the editor on every cold start.
@@ -146,133 +177,342 @@ fun LibraryScreen(
         }
     )
 
+    fun launchVoiceSearch() {
+        viewModel.enterSearchMode()
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, context.getString(R.string.library_voice_prompt))
+            }
+            speechRecognizerLauncher.launch(intent)
+        } catch (e: Exception) {
+            Toast.makeText(context, context.getString(R.string.library_stt_unsupported), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Dedicated search mode (owner order 2026-12-21): entering it focuses
+    // the field and raises the keyboard; leaving it drops both. The
+    // library underneath keeps its folder, filter and scroll untouched.
+    // Device report same night: opening search jerked twice — the header
+    // and body swapped with no animation (height snapped), and the
+    // keyboard arrived on top of that swap. Now header and body
+    // crossfade/slide (240ms AnimatedContent below) and focus+keyboard
+    // wait until that motion has settled, so entry is one smooth move
+    // and the keyboard slides up over a still screen.
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val reducedMotion = rememberReducedMotion()
+    LaunchedEffect(searchMode) {
+        if (searchMode) {
+            delay(if (reducedMotion) 60 else 260)
+            try {
+                searchFocusRequester.requestFocus()
+            } catch (_: Exception) {
+                // Field not placed yet; the tap that entered search mode
+                // still leaves a clean, tappable search screen.
+            }
+            keyboardController?.show()
+        } else {
+            keyboardController?.hide()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        // Home wordmark: the app name as the screen's top-left header
-        // title, WhatsApp-style — text only (no logo image), monochrome
-        // (onBackground, so white on dark / black on light), and the
-        // same title typography as the Settings identity header.
-        Text(
-            text = "NaatBook",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.testTag("home_wordmark")
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        val searchBg = MaterialTheme.colorScheme.surfaceVariant
-        val searchBorder = MaterialTheme.colorScheme.outline
-
-        // Core Top Search Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .border(1.dp, searchBorder, RoundedCornerShape(24.dp))
-                .background(searchBg)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = stringResource(R.string.library_search_cd),
-                tint = secondaryTextColor(),
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            // BasicTextField is used instead of OutlinedTextField: the M3 text field
-            // enforces a 56.dp minimum height, which clipped the text in this 48.dp
-            // pill. Here we control padding, line height and vertical centering
-            // ourselves so the placeholder/input can never be cut off.
-            BasicTextField(
-                value = searchQuery,
-                onValueChange = { viewModel.setSearchQuery(it) },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onBackground,
-                    lineHeight = 20.sp,
-                    // The field's own font: Arabic-script input resolves to
-                    // the app's Nastaliq family like everywhere else; the
-                    // shared body style's tracking would break its joining.
-                    fontFamily = if (usesArabicScript(searchQuery)) NastaliqFamily else FontFamily.Default,
-                    letterSpacing = 0.sp
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .wrapContentHeight(Alignment.CenterVertically)
-                    .testTag("global_search_input"),
-                decorationBox = { innerTextField ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.library_search_hint),
-                                color = secondaryTextColor(),
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    lineHeight = 20.sp,
-                                    // The hint is always Urdu — always
-                                    // Nastaliq, and never letter-tracked.
-                                    fontFamily = NastaliqFamily,
-                                    letterSpacing = 0.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        innerTextField()
-                    }
+        // Header crossfades and its height animates (wordmark + entry
+        // pill <-> back arrow + field) instead of snapping ~40dp in one
+        // frame — half of the search-opening jerk the owner caught.
+        AnimatedContent(
+            targetState = searchMode,
+            transitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    val direction = if (targetState) 1 else -1
+                    (fadeIn(tween(240)) + slideInVertically(tween(240)) { direction * it / 6 })
+                        .togetherWith(
+                            fadeOut(tween(160)) +
+                                slideOutVertically(tween(200)) { -direction * it / 6 }
+                        )
+                        .using(SizeTransform(clip = false) { _, _ -> tween(240) })
                 }
+            },
+            label = "search_header",
+            modifier = Modifier.fillMaxWidth()
+        ) { inSearchMode ->
+        if (!inSearchMode) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            // Home wordmark: the app name as the screen's top-left header
+            // title, WhatsApp-style — text only (no logo image), monochrome
+            // (onBackground, so white on dark / black on light), and the
+            // same title typography as the Settings identity header.
+            Text(
+                text = "NaatBook",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.testTag("home_wordmark")
             )
-            if (searchQuery.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Search entry pill: NOT a live text field. Tapping it opens
+            // the dedicated search screen below (Instagram-style, owner
+            // order 2026-12-21) — the old always-live field just made the
+            // folders vanish under the typing and felt empty and broken.
+            val searchEntryInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .pressScale(searchEntryInteraction, pressedScale = 0.985f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .searchGlassBorder(RoundedCornerShape(26.dp))
+                    .clickable(
+                        interactionSource = searchEntryInteraction,
+                        indication = ripple()
+                    ) {
+                        Haptics.tapTick(context)
+                        viewModel.enterSearchMode()
+                    }
+                    .padding(start = 16.dp, end = 4.dp)
+                    .testTag("search_entry"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = stringResource(R.string.library_search_cd),
+                    tint = secondaryTextColor(),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = stringResource(R.string.library_search_hint),
+                    color = secondaryTextColor(),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        lineHeight = 20.sp,
+                        // The hint is always Urdu — always Nastaliq, and
+                        // never letter-tracked (tracking breaks joining).
+                        fontFamily = NastaliqFamily,
+                        letterSpacing = 0.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 IconButton(
-                    onClick = { viewModel.setSearchQuery("") },
+                    onClick = { launchVoiceSearch() },
                     modifier = Modifier
                         .size(48.dp)
-                        .testTag("search_clear_btn")
+                        .testTag("speech_to_text_mic")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.library_clear_search),
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = stringResource(R.string.library_voice_search_cd),
                         tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-            IconButton(
-                onClick = {
-                    try {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, context.getString(R.string.library_voice_prompt))
-                        }
-                        speechRecognizerLauncher.launch(intent)
-                    } catch (e: Exception) {
-                        Toast.makeText(context, context.getString(R.string.library_stt_unsupported), Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("speech_to_text_mic")
+          }
+        } else {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            // Dedicated search screen header: back arrow + focused field
+            // + clear + voice. Nothing else — no wordmark, no folders.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = stringResource(R.string.library_voice_search_cd),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(20.dp)
+                IconButton(
+                    onClick = { viewModel.exitSearchMode() },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("search_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.library_search_back_cd),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .searchGlassBorder(RoundedCornerShape(26.dp))
+                        .padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = stringResource(R.string.library_search_cd),
+                        tint = secondaryTextColor(),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    // BasicTextField, not OutlinedTextField: the M3 field
+                    // enforces a 56.dp minimum height and clipped text in
+                    // this pill; here padding/line-height are ours.
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { viewModel.setSearchQuery(it) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onBackground,
+                            lineHeight = 20.sp,
+                            fontFamily = if (usesArabicScript(searchQuery)) {
+                                NastaliqFamily
+                            } else {
+                                FontFamily.Default
+                            },
+                            letterSpacing = 0.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .wrapContentHeight(Alignment.CenterVertically)
+                            .focusRequester(searchFocusRequester)
+                            .testTag("global_search_input"),
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.library_search_hint),
+                                        color = secondaryTextColor(),
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            lineHeight = 20.sp,
+                                            fontFamily = NastaliqFamily,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { viewModel.setSearchQuery("") },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("search_clear_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.library_clear_search),
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { launchVoiceSearch() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("speech_to_text_mic")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = stringResource(R.string.library_voice_search_cd),
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            // Scope caption: search started inside a folder (or Favorites)
+            // stays scoped, and the screen says so instead of silently
+            // searching less than the whole library.
+            val scopeText = when {
+                searchWholeLibrary && debouncedSearchQuery.isNotBlank() ->
+                    stringResource(R.string.library_search_whole)
+                selectedFolder != null -> stringResource(
+                    R.string.library_search_in_folder,
+                    stringResource(CategoryDisplay.displayNameRes(selectedFolder ?: ""))
+                )
+                favoritesOnly -> stringResource(R.string.library_favorites_title)
+                else -> null
+            }
+            AnimatedVisibility(
+                visible = scopeText != null,
+                enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+            ) {
+                Text(
+                    text = scopeText ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryTextColor(),
+                    modifier = Modifier.padding(start = 56.dp, top = 8.dp)
                 )
             }
+          }
+        }
+
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (selectedFolder == null) {
-            if (debouncedSearchQuery.isBlank() && !favoritesOnly) {
+        // Body motion (jerk audit 2026-12-21): keyed by the whole
+        // body state, not just searchMode — folder open/back and the
+        // favorites toggle used to swap bodies in a single frame
+        // inside this container. Search keeps its vertical move;
+        // home <-> results/folder slides horizontally in the
+        // direction of travel. All scroll states live in the
+        // ViewModel, so disposing the outgoing body after the
+        // transition loses no scroll position.
+        AnimatedContent(
+            targetState = bodyState,
+            transitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else if (targetState.mode == 3 || initialState.mode == 3) {
+                    val direction = if (targetState.mode == 3) 1 else -1
+                    (fadeIn(tween(240)) + slideInVertically(tween(240)) { direction * it / 24 })
+                        .togetherWith(
+                            fadeOut(tween(160)) +
+                                slideOutVertically(tween(200)) { -direction * it / 24 }
+                        )
+                } else {
+                    val direction = if (targetState.mode > initialState.mode) 1 else -1
+                    (fadeIn(tween(240)) + slideInHorizontally(tween(240)) { direction * it / 8 })
+                        .togetherWith(
+                            fadeOut(tween(180)) +
+                                slideOutHorizontally(tween(240)) { -direction * it / 8 }
+                        )
+                }
+            },
+            label = "library_body",
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { body ->
+        if (body.mode == 3) {
+            SearchResultsContent(
+                viewModel = viewModel,
+                debouncedSearchQuery = debouncedSearchQuery,
+                listMatchesFilter = listMatchesFilter,
+                favoritesOnly = favoritesOnly,
+                selectedFolder = selectedFolder,
+                searchWholeLibrary = searchWholeLibrary,
+                hasPlaybackSession = hasPlaybackSession,
+                nowPlayingId = nowPlaying?.naatId,
+                titleFontChoice = titleFontChoice,
+                customFamilies = customFamilies,
+                onOpenReader = onOpenReader,
+                onEdit = onEdit,
+                onAddEntry = onAddEntry,
+                onDeleteCandidate = { deleteCandidate = it }
+            )
+        } else if (body.mode == 0) {
             // Main Folder System Grid View with Recent entries
             Column(
                 modifier = Modifier
@@ -281,21 +521,23 @@ fun LibraryScreen(
             ) {
                 // Parked-draft banner: the draft the user deliberately saved
                 // for later stays reachable (and discardable) from Home.
+                AnimatedVisibility(
+                    visible = keptDraftInfo != null,
+                    enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                ) {
                 keptDraftInfo?.let { info ->
                     val draftLabel = info.label
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 4.dp, end = 4.dp, bottom = 16.dp)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline,
-                                RoundedCornerShape(12.dp)
-                            ),
+                            .flatBorder(RoundedCornerShape(16.dp)),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(
@@ -325,6 +567,7 @@ fun LibraryScreen(
                     }
                 }
 
+                }
                 // Recents first (approved design): the entries a user returns
                 // to most sit at the top as swipeable cards; the full lists
                 // stay inside the folder cards below.
@@ -332,7 +575,12 @@ fun LibraryScreen(
                 // nothing at all — no header, no guide card. The home reflows
                 // to search bar + LIBRARY FOLDERS, and the first-run guide
                 // lives on the + button instead.
-                if (recentNaats.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = recentNaats.isNotEmpty(),
+                    enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                ) {
+                  Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -371,8 +619,8 @@ fun LibraryScreen(
                             )
                         }
                     }
+                  }
                 }
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -470,12 +718,17 @@ fun LibraryScreen(
                 // Content spacing buffer
                 Spacer(modifier = Modifier.height(80.dp))
             }
-            } else {
-                // Results list: global search across folders, and/or the favorites filter
-                // Favorites get the same header as a folder: a back
-                // button plus the name in big bold type — never a
-                // tappable label that acts as the way back.
-                if (favoritesOnly) {
+        } else if (body.mode == 1) {
+            // Results list: global search across folders, and/or the
+            // favorites filter. Favorites get the same header as a
+            // folder: a back button plus the name in big bold type —
+            // never a tappable label that acts as the way back.
+            // This branch MUST be one Column: as bare siblings inside
+            // AnimatedContent they stacked in its Box, which put the
+            // Favorites header under the entry cards (owner screenshot
+            // 2026-12-21).
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (body.favorites) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -511,7 +764,7 @@ fun LibraryScreen(
                     Text(
                         // The query is user-typed text and can be Urdu — it is
                         // shown as typed, never uppercased or letter-tracked.
-                        text = if (favoritesOnly) {
+                        text = if (body.favorites) {
                             stringResource(
                                 R.string.library_favorites_query_title,
                                 debouncedSearchQuery.trim()
@@ -542,20 +795,38 @@ fun LibraryScreen(
                         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
                     )
                 }
-                if (!listMatchesFilter) {
-                    // Stale list must never render: blank until the
-                    // matching list lands (a few ms), never a wrong list.
-                    Spacer(modifier = Modifier.weight(1f))
-                } else if (libraryResults.summaries.isEmpty()) {
+                // Match against this body's snapshot, not live state:
+                // during the exit slide live favorites is already off,
+                // and the outgoing list must not blank mid-motion. A
+                // stale list still never renders on entry.
+                val resultsMatch = libraryResults.folder == null &&
+                    libraryResults.favoritesOnly == body.favorites &&
+                    (debouncedSearchQuery.isBlank() ||
+                        normalizeSearchText(debouncedSearchQuery) == libraryResults.query)
+                AnimatedContent(
+                    targetState = when {
+                        !resultsMatch -> 0
+                        libraryResults.summaries.isEmpty() -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                    },
+                    label = "results_state",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) { resultsState ->
+                if (resultsState == 0) {
+                    Spacer(modifier = Modifier.fillMaxSize())
+                } else if (resultsState == 1) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         EmptyStateGuide(
                             titleText = stringResource(R.string.empty_guide_title),
-                            bodyText = if (favoritesOnly && debouncedSearchQuery.isBlank()) {
+                            bodyText = if (body.favorites && debouncedSearchQuery.isBlank()) {
                                 stringResource(R.string.library_empty_favorites)
                             } else {
                                 stringResource(R.string.library_empty_search)
@@ -574,7 +845,7 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         state = viewModel.librarySearchListState,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(libraryResults.summaries, key = { it.id }) { naat ->
@@ -587,14 +858,17 @@ fun LibraryScreen(
                             onEditClick = { onEdit(naat.id) },
                             titleFontChoice = titleFontChoice,
                             customFamilies = customFamilies,
-                            searchQuery = debouncedSearchQuery
+                            searchQuery = debouncedSearchQuery,
+                            modifier = Modifier.animateItem()
                         )
                         }
                     }
                 }
+                }
             }
         } else {
             // Inside Folder List-View
+            Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -615,12 +889,12 @@ fun LibraryScreen(
                 Text(
                     // Audit T1: the folder heading follows the app language,
                     // like the folder cards on Home already do.
-                    text = stringResource(CategoryDisplay.displayNameRes(selectedFolder ?: "")),
+                    text = stringResource(CategoryDisplay.displayNameRes(body.folder ?: "")),
                     style = MaterialTheme.typography.titleLarge,
                     // Audit fix M7: synthetic Bold muddies Arabic-script
                     // joins; the heading is Bold only for Latin names.
                     fontWeight = if (usesArabicScript(
-                        stringResource(CategoryDisplay.displayNameRes(selectedFolder ?: ""))
+                        stringResource(CategoryDisplay.displayNameRes(body.folder ?: ""))
                     )) {
                         FontWeight.Normal
                     } else {
@@ -639,7 +913,7 @@ fun LibraryScreen(
                     } else {
                         stringResource(
                             R.string.library_search_in_folder,
-                            stringResource(CategoryDisplay.displayNameRes(selectedFolder ?: ""))
+                            stringResource(CategoryDisplay.displayNameRes(body.folder ?: ""))
                         )
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -664,7 +938,11 @@ fun LibraryScreen(
             // Audit #8: the favorites filter used to stay silently active
             // inside folders (its chip only exists on Home). Show a removable
             // indicator here so a partial list is never a mystery.
-            if (favoritesOnly) {
+            AnimatedVisibility(
+                visible = favoritesOnly,
+                enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+            ) {
                 Row(
                     modifier = Modifier
                         .padding(start = 48.dp, bottom = 8.dp)
@@ -698,25 +976,39 @@ fun LibraryScreen(
                 }
             }
 
-            if (!listMatchesFilter) {
-                // Stale list must never render: blank until the
-                // matching list lands (a few ms), never a wrong list.
+            // Snapshot match (see results branch): the outgoing
+            // folder keeps its list through the exit slide; a stale
+            // list still never renders on entry. Blank/empty/list
+            // crossfade instead of cutting.
+            val folderMatch = libraryResults.folder == body.folder &&
+                libraryResults.favoritesOnly == favoritesOnly &&
+                (debouncedSearchQuery.isBlank() ||
+                    normalizeSearchText(debouncedSearchQuery) == libraryResults.query)
+            AnimatedContent(
+                targetState = when {
+                    !folderMatch -> 0
+                    libraryResults.summaries.isEmpty() -> 1
+                    else -> 2
+                },
+                transitionSpec = {
+                    fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                },
+                label = "folder_state",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { folderState ->
+            if (folderState == 0) {
+                Box(modifier = Modifier.fillMaxSize()) {}
+            } else if (folderState == 1) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {}
-            } else if (libraryResults.summaries.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     // Copy depends on the folder's history: a folder that once
                     // held entries gets "deleted" copy; a brand-new folder
                     // gets the first-entry copy.
-                    val folderHadEntries = selectedFolder != null && selectedFolder in foldersWithEntries &&
+                    val folderHadEntries = body.folder != null && body.folder in foldersWithEntries &&
                         debouncedSearchQuery.isBlank()
                     if (debouncedSearchQuery.isNotBlank()) {
                         // Audit #7: the emptiness is caused by the search
@@ -759,7 +1051,7 @@ fun LibraryScreen(
             } else {
                 LazyColumn(
                     state = viewModel.libraryFolderListState,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(libraryResults.summaries, key = { it.id }) { naat ->
@@ -772,11 +1064,15 @@ fun LibraryScreen(
                             onEditClick = { onEdit(naat.id) },
                             titleFontChoice = titleFontChoice,
                             customFamilies = customFamilies,
-                            searchQuery = debouncedSearchQuery
+                            searchQuery = debouncedSearchQuery,
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
             }
+            }
+            }
+        }
         }
     }
 
@@ -864,7 +1160,9 @@ fun FolderSleekCard(
     // Hoisted for the icon gradient below: drawWithCache is not a
     // @Composable scope, so no MaterialTheme read may live inside it.
     val iconTop = MaterialTheme.colorScheme.onBackground
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(16.dp)
+    val folderContext = LocalContext.current
+    val folderInteraction = remember { MutableInteractionSource() }
     val folderName = stringResource(CategoryDisplay.displayNameRes(folder))
     // Reference count style: plural counts are tracked capitals
     // ("15 ENTRIES"); the singular stays title-case ("1 Entry").
@@ -881,16 +1179,20 @@ fun FolderSleekCard(
         modifier = modifier
             .aspectRatio(1.585f)
             .clip(cardShape)
-            .clickable(onClick = onClick)
+            .flatBorder(cardShape)
+            .pressScale(folderInteraction)
+            .clickable(
+                interactionSource = folderInteraction,
+                indication = ripple()
+            ) {
+                Haptics.tapTick(folderContext)
+                onClick()
+            }
             .testTag("folder_card_${folder.replace(" ", "_")}"),
         colors = CardDefaults.cardColors(
             containerColor = cardBg
         ),
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.12f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         shape = cardShape
     ) {
         Box(
@@ -959,9 +1261,10 @@ fun FolderSleekCard(
                     modifier = Modifier
                         .size(60.dp)
                         .clip(CircleShape)
-                        .background(
-                            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.08f)
-                        ),
+                        // Raised disc, not a sunk alpha wash (audit:
+                        // inverted depth made the icon tile look recessed).
+                        .background(raisedTileColor())
+                        .flatBorder(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1011,10 +1314,10 @@ fun FolderSleekCard(
 /**
  * Compact card for the Recents strip at the top of the home screen. A tap
  * opens the reader; favorite/edit/delete stay in the folder lists, where
- * the full rows live. Deliberately a different material from the matte
- * folder cards (approved design): a glass look — a soft vertical sheen
- * gradient and a brighter hairline border — so the strip reads as its own
- * species at a glance. Playing state keeps the solid white border.
+ * the full rows live. Plain solid fill with a flat outline, like the
+ * folder cards: the old glass sheen gradient was removed at the owner's
+ * order (2026-12-21, glass only on the search bar). Playing state keeps
+ * the solid white border.
  *
  * The title is the hero (big, bold, centered): the card's job is to let the
  * user spot the naat and tap it. The poet line was removed by user order.
@@ -1029,25 +1332,45 @@ fun RecentNaatCard(
 ) {
     val cardBorder = if (isPlaying) MaterialTheme.colorScheme.onBackground
                      else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f)
-    // Glass sheen: light catching the top of the card, fading downward.
-    // onBackground-based alphas keep it monochrome in both themes.
+    // Sheen effect restored exactly as on main (owner order 2026-12-21):
+    // light catching the top of the card, fading downward.
+    // onBackground-based alphas keep it monochrome in both themes, and
+    // it still reads on the dark-grey experiment ground (near-black
+    // card, white 13% -> 3% wash), so no value adjustment was needed.
     val glassBrush = Brush.verticalGradient(
         listOf(
             MaterialTheme.colorScheme.onBackground.copy(alpha = 0.13f),
             MaterialTheme.colorScheme.onBackground.copy(alpha = 0.03f)
         )
     )
+    val recentContext = LocalContext.current
+    val recentInteraction = remember { MutableInteractionSource() }
     Card(
         modifier = modifier
             .width(210.dp)
             .height(124.dp)
-            .border(if (isPlaying) 1.5.dp else 1.dp, cardBorder, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (isPlaying) {
+                    Modifier.border(1.5.dp, cardBorder, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.flatBorder(RoundedCornerShape(16.dp))
+                }
+            )
+            .pressScale(recentInteraction)
+            .clickable(
+                interactionSource = recentInteraction,
+                indication = ripple()
+            ) {
+                Haptics.tapTick(recentContext)
+                onClick()
+            }
             .testTag("recent_card_${naat.id}"),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant
         ),
-        shape = RoundedCornerShape(18.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1070,7 +1393,7 @@ fun RecentNaatCard(
                     // uppercased or letter-tracked (both break Arabic joining).
                     text = categoryName,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         // Audit 06 L4: synthetic Bold muddies Arabic-script
                         // joins; the chip is Bold only for Latin names.
                         fontWeight = if (usesArabicScript(categoryName)) {
@@ -1182,8 +1505,8 @@ private fun EmptyStateGuide(
         Box(
             modifier = Modifier
                 .size(66.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                .background(raisedTileColor(), CircleShape)
+                .flatBorder(CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1279,7 +1602,8 @@ fun NaatRowItem(
     // renders exactly as before. While searching, the exact searched
     // span is highlighted in SearchHighlightBlue, and a lyrics-only
     // match shows its matching lyrics line as the second line.
-    searchQuery: String = ""
+    searchQuery: String = "",
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val rowTitleFamily = FontChoices.resolveTitle(
@@ -1314,18 +1638,33 @@ fun NaatRowItem(
     // Long-press on the card opens the same menu.
     var menuOpen by remember { mutableStateOf(false) }
 
+    val rowInteraction = remember { MutableInteractionSource() }
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .border(if (isPlaying) 1.5.dp else 1.dp, cardBorder, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (isPlaying) {
+                    Modifier.border(1.5.dp, cardBorder, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.flatBorder(RoundedCornerShape(16.dp))
+                }
+            )
+            .pressScale(rowInteraction, pressedScale = 0.985f)
             .combinedClickable(
-                onClick = onItemClick,
+                interactionSource = rowInteraction,
+                indication = ripple(),
+                onClick = {
+                    Haptics.tapTick(context)
+                    onItemClick()
+                },
                 onLongClick = { Haptics.longPress(context); menuOpen = true }
             )
             .testTag("naat_row_item_${naat.id}"),
         colors = CardDefaults.cardColors(
             containerColor = cardBg
         ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         shape = RoundedCornerShape(16.dp)
     ) {
         Row(
@@ -1424,7 +1763,7 @@ fun NaatRowItem(
                 Box {
                     IconButton(
                         onClick = { menuOpen = true },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -1433,18 +1772,20 @@ fun NaatRowItem(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                    DropdownMenu(
+                    GrowMenu(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false }
                     ) {
-                        DropdownMenuItem(
+                        GrowMenuItem(
+                            index = 0,
                             text = { Text(stringResource(R.string.common_edit_entry)) },
                             leadingIcon = {
                                 Icon(Icons.Default.Edit, contentDescription = null)
                             },
                             onClick = { menuOpen = false; onEditClick() }
                         )
-                        DropdownMenuItem(
+                        GrowMenuItem(
+                            index = 1,
                             text = { Text(stringResource(R.string.library_favorite_toggle_cd)) },
                             leadingIcon = {
                                 Icon(
@@ -1455,10 +1796,27 @@ fun NaatRowItem(
                             },
                             onClick = { menuOpen = false; Haptics.favoriteTick(context); onFavoriteClick() }
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_delete_cd)) },
+                        // Delete sits apart, red below a divider — the
+                        // reference menu's anatomy, and the one
+                        // destructive row never blends with the rest.
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                        GrowMenuItem(
+                            index = 2,
+                            text = {
+                                Text(
+                                    stringResource(R.string.library_delete_cd),
+                                    color = HighContrastRed
+                                )
+                            },
                             leadingIcon = {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = HighContrastRed
+                                )
                             },
                             onClick = { menuOpen = false; onDeleteClick() }
                         )
@@ -1470,3 +1828,150 @@ fun NaatRowItem(
 }
 
 // --- Tab B: Add New Modal Window (Full Screen Overlay) ---
+
+/**
+ * Body of the dedicated search screen. Three calm states only:
+ * nothing typed yet (a hint, no clutter), results (animated in, with
+ * the count), and no matches (clear-search, plus the whole-library
+ * escape when the search is folder-scoped). All filtering, debounce,
+ * ranking and highlighting stay in the ViewModel pipeline — this is
+ * presentation only.
+ */
+@Composable
+private fun SearchResultsContent(
+    viewModel: NaatViewModel,
+    debouncedSearchQuery: String,
+    listMatchesFilter: Boolean,
+    favoritesOnly: Boolean,
+    selectedFolder: String?,
+    searchWholeLibrary: Boolean,
+    hasPlaybackSession: Boolean,
+    nowPlayingId: Int?,
+    titleFontChoice: String,
+    customFamilies: Map<String, FontFamily>,
+    onOpenReader: (Int) -> Unit,
+    onEdit: (Int) -> Unit,
+    onAddEntry: () -> Unit,
+    onDeleteCandidate: (NaatSummary) -> Unit
+) {
+    val libraryResults by viewModel.libraryResults.collectAsStateWithLifecycle()
+
+    AnimatedContent(
+        targetState = when {
+            debouncedSearchQuery.isBlank() -> 0
+            !listMatchesFilter -> 1
+            libraryResults.summaries.isEmpty() -> 2
+            else -> 3
+        },
+        transitionSpec = {
+            (fadeIn(animationSpec = tween(220)) +
+                slideInVertically(animationSpec = tween(220)) { it / 24 })
+                .togetherWith(fadeOut(animationSpec = tween(160)))
+        },
+        label = "search_state",
+        modifier = Modifier.fillMaxSize()
+    ) { state ->
+        when (state) {
+            0 -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(66.dp)
+                            .background(raisedTileColor(), CircleShape)
+                            .flatBorder(CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = secondaryTextColor(),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.library_search_empty_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.library_search_empty_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = secondaryTextColor(),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            1 -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.onBackground,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            2 -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateGuide(
+                    titleText = stringResource(R.string.empty_guide_title),
+                    bodyText = stringResource(R.string.library_empty_search),
+                    buttonText = stringResource(R.string.library_clear_search),
+                    onAddEntry = onAddEntry,
+                    onButtonClick = { viewModel.setSearchQuery("") },
+                    secondaryButtonText = if (selectedFolder != null && !searchWholeLibrary) {
+                        stringResource(R.string.library_search_whole_action)
+                    } else {
+                        null
+                    },
+                    onSecondaryButtonClick = { viewModel.setSearchWholeLibrary(true) }
+                )
+            }
+            else -> Column(modifier = Modifier.fillMaxSize()) {
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.library_results_count,
+                        libraryResults.summaries.size,
+                        libraryResults.summaries.size
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryTextColor(),
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                )
+                LazyColumn(
+                    state = viewModel.librarySearchListState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(libraryResults.summaries, key = { it.id }) { naat ->
+                        NaatRowItem(
+                            naat = naat,
+                            isPlaying = hasPlaybackSession && nowPlayingId == naat.id,
+                            onItemClick = { onOpenReader(naat.id) },
+                            onDeleteClick = { onDeleteCandidate(naat) },
+                            onFavoriteClick = { viewModel.toggleFavorite(naat.id) },
+                            onEditClick = { onEdit(naat.id) },
+                            titleFontChoice = titleFontChoice,
+                            customFamilies = customFamilies,
+                            searchQuery = debouncedSearchQuery,
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -20,6 +20,9 @@ object Haptics {
     private const val AMP_MEDIUM = 150
     private const val AMP_STRONG = 255
 
+    /** Card/tab commit (open, switch): the lightest 8ms tick. */
+    fun tapTick(context: Context) = oneShot(context, 8L, AMP_LIGHT)
+
     /** Lock keypad: every key press, a light 10ms tick. */
     fun keypadTick(context: Context) = oneShot(context, 10L, AMP_LIGHT)
 

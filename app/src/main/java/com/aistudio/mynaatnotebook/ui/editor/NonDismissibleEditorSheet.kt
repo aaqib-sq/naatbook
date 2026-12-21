@@ -15,11 +15,18 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import com.aistudio.mynaatnotebook.ui.components.rememberReducedMotion
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -43,15 +50,28 @@ fun NonDismissibleEditorSheet(
     viewModel: NaatViewModel,
     settingsViewModel: SettingsViewModel,
     discardConfirmationVisible: Boolean,
+    visible: Boolean = true,
     onRequestClose: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.isImeVisible
+    // Slide up on open, slide down on close, scrim fades with it
+    // (jerk audit 2026-12-21: the sheet teleported). The caller keeps
+    // this composed through the exit; reduced motion = fade only.
+    val reducedMotion = rememberReducedMotion()
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 60 else 260),
+        label = "editor_sheet"
+    )
+    val sheetTravelPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
 
     // This handler intentionally takes priority over the app-level back handler.
     // First Back clears the focused text field and lets Android hide the IME; only
     // a later Back, with no IME visible, can request an explicit discard flow.
-    BackHandler(enabled = !discardConfirmationVisible) {
+    BackHandler(enabled = visible && !discardConfirmationVisible) {
         if (imeVisible) {
             focusManager.clearFocus(force = true)
         } else {
@@ -69,7 +89,7 @@ fun NonDismissibleEditorSheet(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f))
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f * progress))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -89,6 +109,14 @@ fun NonDismissibleEditorSheet(
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .graphicsLayer {
+                        translationY = if (reducedMotion) {
+                            0f
+                        } else {
+                            (1f - progress) * sheetTravelPx
+                        }
+                        alpha = if (reducedMotion) progress else 1f
+                    }
                     .widthIn(max = 640.dp)
                     .fillMaxWidth()
                     .fillMaxHeight()

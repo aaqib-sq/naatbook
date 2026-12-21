@@ -24,8 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.aistudio.mynaatnotebook.ui.components.GrowMenu
+import com.aistudio.mynaatnotebook.ui.components.GrowMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -421,11 +421,12 @@ fun LockScreen(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                DropdownMenu(
+                GrowMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 0,
                         text = {
                             Text(
                                 text = if (driveEmail != null) {
@@ -442,7 +443,8 @@ fun LockScreen(
                         enabled = driveEmail != null && !driveSyncing,
                         modifier = Modifier.testTag("lock_menu_drive")
                     )
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 1,
                         text = { Text(text = stringResource(R.string.lock_emergency_local_btn)) },
                         onClick = {
                             menuExpanded = false

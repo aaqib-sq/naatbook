@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
@@ -64,7 +65,10 @@ import com.aistudio.mynaatnotebook.data.NaatCategories
 import com.aistudio.mynaatnotebook.data.NaatEntity
 import com.aistudio.mynaatnotebook.data.PendingFontImport
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
+import com.aistudio.mynaatnotebook.ui.components.EffectSwitch
 import com.aistudio.mynaatnotebook.ui.components.FontPickerDialog
+import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.raisedTileColor
 import com.aistudio.mynaatnotebook.ui.components.fontChoiceLabel
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.reader.ThinSeekBar
@@ -376,6 +380,14 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        if (importMode == mode) {
+                                            MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .clickable { importMode = mode }
                                     .padding(vertical = 4.dp)
                                     .testTag("import_mode_${mode.name.lowercase()}")
@@ -514,6 +526,14 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(
+                                    if (entriesOnly == value) {
+                                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    RoundedCornerShape(12.dp)
+                                )
                                 .clickable { entriesOnly = value }
                                 .padding(vertical = 4.dp)
                                 .testTag("export_choice_${if (value) "entries_only" else "full"}")
@@ -760,7 +780,7 @@ fun SettingsScreen(
                     .clip(RoundedCornerShape(14.dp))
                     // Same tile treatment as every other settings row (PR #55):
                     // theme-colored surface so it follows light/dark like the rest.
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(raisedTileColor()),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -817,9 +837,21 @@ fun SettingsScreen(
             )
             themeChoices.forEachIndexed { index, (mode, title, subtitle) ->
                 val selected = themeMode == mode
+                // Selected row is highlighted as a whole, not only by its
+                // radio button (audit finding).
+                val rowBg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 220),
+                    label = "theme_row_bg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(rowBg)
                         .clickable { settingsViewModel.setThemeMode(mode) }
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                         .testTag("settings_theme_$mode"),
@@ -831,7 +863,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(raisedTileColor()),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -898,9 +930,19 @@ fun SettingsScreen(
             )
             languageChoices.forEachIndexed { index, (mode, title, subtitle) ->
                 val selected = appLanguage == mode
+                val rowBg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 220),
+                    label = "language_row_bg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(rowBg)
                         .clickable {
                             if (!selected) {
                                 settingsViewModel.setAppLanguage(mode)
@@ -917,7 +959,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(raisedTileColor()),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -982,6 +1024,7 @@ fun SettingsScreen(
                     onFractionChange = { fraction ->
                         pendingFontSize = (12f + fraction * 24f).roundToInt().toFloat()
                     },
+                    stepCount = 24,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("global_font_slider")
@@ -1033,9 +1076,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1064,10 +1108,9 @@ fun SettingsScreen(
                         }
                     },
                     trailing = {
-                        Switch(
+                        EffectSwitch(
                             checked = lockEnabled,
                             enabled = !lockBusy,
-                            colors = lockSwitchColors(),
                             onCheckedChange = { checked ->
                                 if (!checked) {
                                     lockViewModel.disableLock()
@@ -1117,11 +1160,10 @@ fun SettingsScreen(
                             }
                         },
                         trailing = {
-                            Switch(
+                            EffectSwitch(
                                 checked = lockBiometricEnabled,
                                 onCheckedChange = { lockViewModel.setBiometricEnabled(it) },
                                 enabled = lockEnabled,
-                                colors = lockSwitchColors(),
                                 modifier = Modifier.testTag("lock_biometric_switch")
                             )
                         }
@@ -1162,9 +1204,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1357,9 +1400,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 if (driveEmail == null) {
@@ -1441,7 +1485,7 @@ fun SettingsScreen(
                         testTag = "drive_auto_row",
                         onClick = { driveViewModel.setAutoSync(!driveAutoSync) },
                         trailing = {
-                            Switch(
+                            EffectSwitch(
                                 checked = driveAutoSync,
                                 onCheckedChange = { driveViewModel.setAutoSync(it) },
                                 modifier = Modifier.testTag("drive_auto_switch")
@@ -1452,7 +1496,12 @@ fun SettingsScreen(
                     // Auto-sync schedule: shown only while auto-sync is on.
                     // Same grouped-row language as the rest of the card (title
                     // row + a check on the selected interval); monochrome.
-                    if (driveAutoSync) {
+                    AnimatedVisibility(
+                        visible = driveAutoSync,
+                        enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                      Column {
                         Column(
                             modifier = Modifier.padding(
                                 start = 68.dp,
@@ -1503,6 +1552,7 @@ fun SettingsScreen(
                             }
                         }
                         SettingsRowDivider()
+                      }
                     }
                     SettingsActionRow(
                         icon = Icons.Default.CloudOff,
@@ -1561,9 +1611,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             SettingsActionRow(
                 icon = Icons.Default.MenuBook,
@@ -1586,9 +1637,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1650,7 +1702,8 @@ fun SettingsScreen(
 
 /** Uniform bordered card shared by every settings group (matches the
  * Drive/Export card treatment: visible border, 12dp corners, slightly
- * grey fill — surfaceContainerHighest — so each section reads as a grey
+ * grey fill — surfaceVariant on the widened depth ladder — so each
+ * section reads as a grey
  * card against the page background in both themes). */
 @Composable
 private fun SettingsGroupCard(
@@ -1660,9 +1713,10 @@ private fun SettingsGroupCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-        shape = RoundedCornerShape(12.dp)
+            .flatBorder(RoundedCornerShape(16.dp)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(content = content)
     }
@@ -1703,8 +1757,9 @@ private fun FontChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1712,7 +1767,7 @@ private fun FontChoiceRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(raisedTileColor()),
             contentAlignment = Alignment.Center
         ) {
             Text("Aa", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
@@ -1791,25 +1846,6 @@ private fun FontNameDialog(
     )
 }
 
-/**
- * Lock switches, made visible on the grey cards in both themes.
- * Material3's defaults hide the OFF switch here: the default OFF track
- * is surfaceVariant (near-white in light, near-black in dark) and the
- * default OFF thumb/border is outline (the same pale grey), so the
- * switch melts into the surfaceContainerHighest card. These explicit
- * theme-native colours keep OFF clearly visible — mid-grey track with
- * a surface thumb — while ON stays the theme primary. No new colour.
- */
-@Composable
-private fun lockSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedTrackColor = MaterialTheme.colorScheme.primary,
-    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-    checkedBorderColor = Color.Transparent,
-    uncheckedTrackColor = secondaryTextColor(),
-    uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
-)
-
 /** One tappable row inside the Settings data card: icon well, title + subtitle, chevron. */
 @Composable
 private fun SettingsActionRow(
@@ -1828,6 +1864,7 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .then(
                 if (clickable) Modifier.clickable(enabled = enabled, onClick = onClick)
                 else Modifier
@@ -1840,7 +1877,7 @@ private fun SettingsActionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(raisedTileColor()),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -2013,3 +2050,12 @@ private fun PinSetupDialog(
         modifier = Modifier.testTag("lock_pin_dialog")
     )
 }
+
+/**
+ * Selected-row wash: on the near-black dark cards the old 8% white
+ * barely separated from the card (owner device report 2026-12-21),
+ * so dark gets a clear 16% step; light keeps its settled 8%.
+ */
+@Composable
+private fun selectedRowAlpha(): Float =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.16f else 0.08f

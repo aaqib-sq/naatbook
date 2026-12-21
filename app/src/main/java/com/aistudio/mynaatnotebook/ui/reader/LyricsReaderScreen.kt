@@ -7,8 +7,15 @@ import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,6 +52,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.util.lerp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
@@ -73,10 +85,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.aistudio.mynaatnotebook.ui.components.GrowMenu
+import com.aistudio.mynaatnotebook.ui.components.GrowMenuItem
+import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.rememberReducedMotion
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import com.aistudio.mynaatnotebook.ui.components.EffectSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +103,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import com.aistudio.mynaatnotebook.viewmodel.clampedRestoreOffset
@@ -109,6 +124,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -125,6 +141,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
 import com.aistudio.mynaatnotebook.R
 import com.aistudio.mynaatnotebook.data.NaatEntity
+import com.aistudio.mynaatnotebook.ui.components.floatingChrome
 import com.aistudio.mynaatnotebook.ui.components.formatTime
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
@@ -405,15 +422,48 @@ fun LyricsReaderScreen(
             )
         }
 
-        if (readerChromeVisible) {
-            // The top chrome is the bar alone now — the permanent font
-            // strip was removed; its controls live in the bar's "Aa" panel.
+        // Top chrome glides like the bottom card always did (jerk
+        // audit 2026-12-21: this was a plain `if`, so the top pill
+        // teleported in/out on immersive toggle while the bottom
+        // card and paddings animated around it).
+        AnimatedVisibility(
+            visible = readerChromeVisible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut()
+        ) {
+          Box(modifier = Modifier.fillMaxWidth()) {
+            // Soft fade scrim: Urdu lines dissolve under the floating
+            // pill instead of hard-cutting at a solid block's edge
+            // (audit finding). Purely visual, never intercepts touches.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
+                    .height(140.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.background,
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+            // Floating pill (solid raised surface + flat outline; no
+            // glass — owner order after device test 2026-12-21, glass
+            // only on the search bar). Lyrics stay on the solid page
+            // background, exactly as before.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    // Measured outermost so the content padding covers
+                    // status bar + margins + pill, not just the pill.
                     .onSizeChanged { updateTopChromeHeight(it.height) }
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .floatingChrome(RoundedCornerShape(24.dp))
                     .testTag("reader_chrome_top")
             ) {
                 ReaderTopBar(
@@ -436,6 +486,7 @@ fun LyricsReaderScreen(
                     onScrollSpeedChange = { scrollSpeed = it },
                 )
             }
+          }
         }
 
         // The audio card glides in/out like every other moving part of
@@ -446,6 +497,26 @@ fun LyricsReaderScreen(
         // measurement (see bottomContentPaddingPx), like the top has
         // always done, so opening an audio entry no longer tweens the
         // scroll area from zero while the card is already fully drawn.
+        AnimatedVisibility(
+            visible = readerChromeVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background
+                            )
+                        )
+                    )
+            )
+        }
         AnimatedVisibility(
             visible = readerChromeVisible,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -507,11 +578,13 @@ private fun ReaderTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onClose, modifier = Modifier.testTag("close_reader")) {
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(48.dp).testTag("close_reader")
+        ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.reader_close_cd),
@@ -590,14 +663,25 @@ private fun ReaderTopBar(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                DropdownMenu(
+                GrowMenu(
                     expanded = textSizePanelOpen,
                     onDismissRequest = { textSizePanelOpen = false }
                 ) {
+                    // Compact panel (owner device report 2026-12-21:
+                    // the menu area had swollen everywhere). 208dp of
+                    // controls + 16dp sides = a 240dp box, and the
+                    // auto-scroll section grows/shrinks the box with
+                    // animateContentSize instead of snapping it.
                     Column(
                         modifier = Modifier
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .widthIn(min = 240.dp)
+                            .animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .widthIn(min = 208.dp, max = 248.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.reader_text_size_label),
@@ -610,6 +694,7 @@ private fun ReaderTopBar(
                                 val raw = 12f + f * 24f
                                 onFontSizeChange((raw * 2f).roundToInt() / 2f)
                             },
+                            stepCount = 48,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -623,7 +708,7 @@ private fun ReaderTopBar(
                                 text = stringResource(R.string.reader_autoscroll_label),
                                 modifier = Modifier.weight(1f)
                             )
-                            Switch(
+                            EffectSwitch(
                                 checked = autoScrollActive,
                                 onCheckedChange = { onAutoScrollToggle() },
                                 modifier = Modifier.testTag("auto_scroll_toggle")
@@ -640,6 +725,7 @@ private fun ReaderTopBar(
                                 onFractionChange = { f ->
                                     onScrollSpeedChange(((1f + f * 1f) * 2f).roundToInt() / 2f)
                                 },
+                                stepCount = 2,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             // Audit 03 L13: the slider had no readout —
@@ -683,11 +769,12 @@ private fun ReaderTopBar(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                DropdownMenu(
+                GrowMenu(
                     expanded = overflowOpen,
                     onDismissRequest = { overflowOpen = false }
                 ) {
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 0,
                         text = { Text(stringResource(R.string.reader_favorite_cd)) },
                         leadingIcon = {
                             Icon(
@@ -700,7 +787,8 @@ private fun ReaderTopBar(
                         modifier = Modifier.testTag("reader_favorite_toggle")
                     )
                     if (hasLyrics) {
-                        DropdownMenuItem(
+                        GrowMenuItem(
+                            index = 1,
                             text = { Text(stringResource(R.string.reader_copy_cd)) },
                             leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                             onClick = {
@@ -712,7 +800,8 @@ private fun ReaderTopBar(
                             },
                             modifier = Modifier.testTag("reader_copy_btn")
                         )
-                        DropdownMenuItem(
+                        GrowMenuItem(
+                            index = 2,
                             text = { Text(stringResource(R.string.reader_share_cd)) },
                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                             onClick = {
@@ -733,14 +822,16 @@ private fun ReaderTopBar(
                     // it must NOT hide inside hasLyrics — audio-only
                     // entries never showed it even though the file exists.
                     if (audioShareFile != null) {
-                        DropdownMenuItem(
+                        GrowMenuItem(
+                            index = 3,
                             text = { Text(stringResource(R.string.reader_share_audio_cd)) },
                             leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
                             onClick = { overflowOpen = false; shareAudioFile(readerContext, audioShareFile) },
                             modifier = Modifier.testTag("reader_share_audio_btn")
                         )
                     }
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 4,
                         text = { Text(stringResource(R.string.common_edit_entry)) },
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                         onClick = { overflowOpen = false; onEdit() },
@@ -753,33 +844,94 @@ private fun ReaderTopBar(
 }
 
 /**
- * Slim seek bar in the app's monochrome identity: a 3dp line (played part in
- * onBackground, remainder at 25% alpha) with a small 12dp round thumb. The
- * stock Material slider's thick track and tall stick thumb looked bulky in
- * both the player and the text-size panel, so both use this instead. The
- * touch height is a full 48dp so the thin line stays easy to grab.
+ * Seek bar with the liquid-slider EFFECT and no glass material (owner
+ * pick 2026-12-21): at rest a calm solid pill thumb on a rounded
+ * track; while held the thumb springs open into a wider, taller solid
+ * "lens" pill, stretches a little with drag velocity, and springs
+ * back on release. Solid monochrome fills and a plain flat outline
+ * only — no translucency, no sheen (glass stays on the search bar).
+ * Shared by the reader audio seek, the reader text-size / auto-scroll
+ * sliders and the settings font-size slider, so all four answer a
+ * touch the same way. Touch height stays a full 48dp; dragging
+ * anywhere on the track jumps there and drags relative, and the
+ * fraction callback fires live exactly as before.
+ *
+ * [stepCount] > 0 marks a stepped slider (font size): a light haptic
+ * tick fires when the step changes mid-drag instead of on release.
  */
 @Composable
 fun ThinSeekBar(
     fraction: Float,
     onFractionChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stepCount: Int = 0
 ) {
-    var widthPx by remember { mutableStateOf(0) }
+    var widthPx by remember { mutableIntStateOf(0) }
+    var held by remember { mutableStateOf(false) }
+    var stretchTarget by remember { mutableFloatStateOf(0f) }
     val clamped = fraction.coerceIn(0f, 1f)
     val active = MaterialTheme.colorScheme.onBackground
+    val context = LocalContext.current
+    // Latest callback inside the long-lived gesture detector: the old
+    // pointerInput(Unit) kept the first lambda, so a seek could use a
+    // stale duration.
+    val currentOnFractionChange by rememberUpdatedState(onFractionChange)
+    val reducedMotion = rememberReducedMotion()
+    val hold by animateFloatAsState(
+        targetValue = if (held) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 0)
+        } else {
+            spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMedium)
+        },
+        label = "slider_hold"
+    )
+    val stretch by animateFloatAsState(
+        targetValue = if (reducedMotion) 0f else stretchTarget,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "slider_stretch"
+    )
+    val trackHeight = lerp(6f, 10f, hold).dp
+    val thumbWidth = lerp(30f, 68f, hold).dp
+    val thumbHeight = lerp(18f, 34f, hold).dp
+    val thumbShape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .height(48.dp)
             .onSizeChanged { widthPx = it.width }
-            .pointerInput(Unit) {
+            .pointerInput(stepCount) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (widthPx > 0) {
-                        onFractionChange((down.position.x / widthPx).coerceIn(0f, 1f))
+                    if (widthPx <= 0) return@awaitEachGesture
+                    held = true
+                    Haptics.tapTick(context)
+                    var lastStep = sliderStepIndex(
+                        sliderFraction(down.position.x, widthPx), stepCount
+                    )
+                    currentOnFractionChange(sliderFraction(down.position.x, widthPx))
+                    var lastX = down.position.x
+                    var lastTime = down.uptimeMillis
+                    try {
                         drag(down.id) { change ->
-                            onFractionChange((change.position.x / widthPx).coerceIn(0f, 1f))
+                            val dt = (change.uptimeMillis - lastTime).coerceAtLeast(1L)
+                            val velocity = kotlin.math.abs(change.position.x - lastX) / dt
+                            stretchTarget = (velocity / 6f).coerceIn(0f, 0.16f)
+                            lastX = change.position.x
+                            lastTime = change.uptimeMillis
+                            val f = sliderFraction(change.position.x, widthPx)
+                            if (stepCount > 0) {
+                                val step = sliderStepIndex(f, stepCount)
+                                if (step != lastStep) {
+                                    lastStep = step
+                                    Haptics.tapTick(context)
+                                }
+                            }
+                            currentOnFractionChange(f)
                         }
+                    } finally {
+                        held = false
+                        stretchTarget = 0f
+                        if (stepCount <= 0) Haptics.tapTick(context)
                     }
                 }
             },
@@ -788,25 +940,64 @@ fun ThinSeekBar(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(3.dp)
-                .background(active.copy(alpha = 0.25f), RoundedCornerShape(2.dp))
+                .height(trackHeight)
+                .background(active.copy(alpha = 0.25f), RoundedCornerShape(percent = 50))
         )
         if (clamped > 0f) {
             Box(
                 Modifier
                     .fillMaxWidth(clamped)
-                    .height(3.dp)
-                    .background(active, RoundedCornerShape(2.dp))
+                    .height(trackHeight)
+                    .background(active, RoundedCornerShape(percent = 50))
             )
         }
         Box(
             Modifier
-                .offset { IntOffset((widthPx * clamped).toInt() - (6.dp.toPx()).toInt(), 0) }
-                .size(12.dp)
-                .background(active, CircleShape)
-        )
+                .offset {
+                    val thumbPx = thumbWidth.toPx()
+                    val center = (widthPx * clamped)
+                        .coerceIn(thumbPx / 2f, maxOf(thumbPx / 2f, widthPx - thumbPx / 2f))
+                    IntOffset((center - thumbPx / 2f).toInt(), 0)
+                }
+                .size(width = thumbWidth, height = thumbHeight)
+                .graphicsLayer {
+                    scaleX = 1f + stretch
+                    scaleY = 1f - stretch * 0.4f
+                }
+                .shadow(
+                    elevation = lerp(2f, 6f, hold).dp,
+                    shape = thumbShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.20f),
+                    spotColor = Color.Black.copy(alpha = 0.20f)
+                )
+                .clip(thumbShape)
+                .background(active)
+                .flatBorder(thumbShape),
+            contentAlignment = Alignment.Center
+        ) {
+            // Solid centre mark so the held lens reads as a grip, not
+            // a blank blob — background colour on the solid thumb.
+            Box(
+                Modifier
+                    .size(width = lerp(10f, 22f, hold).dp, height = 3.dp)
+                    .background(
+                        MaterialTheme.colorScheme.background,
+                        RoundedCornerShape(percent = 50)
+                    )
+            )
+        }
     }
 }
+
+/** Touch x -> 0..1 fraction, clamped. Pure, unit-tested. */
+internal fun sliderFraction(xPx: Float, widthPx: Int): Float =
+    if (widthPx <= 0) 0f else (xPx / widthPx).coerceIn(0f, 1f)
+
+/** Which step a fraction falls in, for stepped-slider haptics. */
+internal fun sliderStepIndex(fraction: Float, stepCount: Int): Int =
+    if (stepCount <= 0) 0 else (fraction.coerceIn(0f, 1f) * stepCount).toInt()
+        .coerceIn(0, stepCount)
 
 @Composable
 private fun ReaderLyricsViewport(
@@ -986,21 +1177,45 @@ private fun ReaderAudioControls(
     Column(
         modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .floatingChrome(RoundedCornerShape(24.dp))
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-        // Slim single-row player (owner request 2026-10-18): the old stack —
-        // a centered type label, a full-width seek row and a separate
-        // transport row — ate ~140dp under the lyrics. Everything now lives
-        // in one 48dp row: type icon, skip back, play/pause, skip forward,
-        // the thin seek line, the time, and the overflow menu (speed +
-        // sleep timer). When the entry carries two audios, the leading
-        // type icon doubles as the attachment switch (owner request
-        // 2026-10-19): one tap selects the other file — it never starts
-        // playback, and a live session of this entry's other file stops
-        // on the spot.
+        // Two-line player (audit 2026-12-19, superseding the slim
+        // single row): the seek line was squeezed to ~60dp between the
+        // transport buttons, so landing on a spot in a 5-minute naat
+        // was near impossible, and every button was under the 48dp
+        // touch minimum. Line one is the full-width seek bar with the
+        // times; line two is switch / transport / overflow, all 48dp+.
+        // The attachment switch keeps its exact old behaviour: one tap
+        // selects the other file, never starts playback, and a live
+        // session of this entry's other file stops on the spot.
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ThinSeekBar(
+                fraction = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
+                onFractionChange = { f ->
+                    if (duration > 0) controller.seekTo((f * duration).toInt())
+                },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("reader_audio_seekbar")
+            )
+            Text(
+                "${formatTime(position)} / ${formatTime(duration)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = secondaryTextColor()
+            )
+            if (sleepLabel != null) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = sleepLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryTextColor()
+                )
+            }
+        }
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -1037,7 +1252,7 @@ private fun ReaderAudioControls(
                                 ).show()
                             }
                         },
-                        modifier = Modifier.size(40.dp).testTag("reader_audio_switch")
+                        modifier = Modifier.size(48.dp).testTag("reader_audio_switch")
                     ) {
                         Icon(
                             if (selectedType == "recorded") Icons.Default.Mic else Icons.Default.MusicNote,
@@ -1062,6 +1277,7 @@ private fun ReaderAudioControls(
                 )
                 Spacer(Modifier.width(2.dp))
             }
+            Spacer(Modifier.weight(1f))
             // Skip backward 10s. Gated on session ownership: the seekbar
             // shows 0:00 when the live session belongs to another entry,
             // but the skip buttons used to seek THAT entry's audio anyway
@@ -1069,7 +1285,7 @@ private fun ReaderAudioControls(
             IconButton(
                 onClick = { controller.skipBackward() },
                 enabled = ownsSelected,
-                modifier = Modifier.size(40.dp).testTag("reader_skip_back")
+                modifier = Modifier.size(48.dp).testTag("reader_skip_back")
             ) {
                 Icon(
                     Icons.Default.Replay10,
@@ -1091,30 +1307,48 @@ private fun ReaderAudioControls(
                     else viewModel.startEntryPlaybackResuming(naat, selectedPath)
                 },
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(52.dp)
                     .background(MaterialTheme.colorScheme.onBackground, CircleShape)
                     .testTag("reader_play_pause")
             ) {
-                if (preparing && !playing) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.background,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else {
-                    Icon(
-                        if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (playing) stringResource(R.string.common_pause) else stringResource(R.string.common_play),
-                        tint = MaterialTheme.colorScheme.background,
-                        modifier = Modifier.size(26.dp)
-                    )
+                AnimatedContent(
+                    targetState = when {
+                        preparing && !playing -> 0
+                        playing -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        (fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.8f))
+                            .togetherWith(fadeOut(tween(120)))
+                    },
+                    label = "reader_play_state"
+                ) { playState ->
+                    when (playState) {
+                        0 -> CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.background,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        1 -> Icon(
+                            Icons.Default.Pause,
+                            contentDescription = stringResource(R.string.common_pause),
+                            tint = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        else -> Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.common_play),
+                            tint = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
             }
             // Skip forward 10s (same ownership gate as skip-back).
             IconButton(
                 onClick = { controller.skipForward() },
                 enabled = ownsSelected,
-                modifier = Modifier.size(40.dp).testTag("reader_skip_forward")
+                modifier = Modifier.size(48.dp).testTag("reader_skip_forward")
             ) {
                 Icon(
                     Icons.Default.Forward10,
@@ -1122,41 +1356,23 @@ private fun ReaderAudioControls(
                     modifier = Modifier.size(24.dp)
                 )
             }
-            ThinSeekBar(
-                fraction = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
-                onFractionChange = { f ->
-                    if (duration > 0) controller.seekTo((f * duration).toInt())
-                },
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("reader_audio_seekbar")
-            )
-            Text(
-                "${formatTime(position)} / ${formatTime(duration)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = secondaryTextColor()
-            )
-            if (sleepLabel != null) {
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = sleepLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = secondaryTextColor()
-                )
-            }
+            Spacer(Modifier.weight(1f))
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(40.dp).testTag("reader_more_btn")
+                    modifier = Modifier.size(48.dp).testTag("reader_more_btn")
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.player_more_cd)
                     )
                 }
-                DropdownMenu(
+                GrowMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 0,
                         text = {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1170,7 +1386,8 @@ private fun ReaderAudioControls(
                         onClick = { controller.cyclePlaybackSpeed() },
                         modifier = Modifier.testTag("reader_speed_btn")
                     )
-                    DropdownMenuItem(
+                    GrowMenuItem(
+                        index = 1,
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(

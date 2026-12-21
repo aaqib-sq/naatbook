@@ -32,7 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Color
+import com.aistudio.mynaatnotebook.util.Haptics
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
@@ -78,15 +80,18 @@ fun NaatBottomNavigation(
     val background = MaterialTheme.colorScheme.background
     val foreground = MaterialTheme.colorScheme.onBackground
 
-    BottomAppBar(
+    // Floating pill (audit): inset by the caller's padding, solid
+    // raised surface with a plain flat outline and modest shadow.
+    // No glass — owner order after device test 2026-12-21 (glass
+    // stays only on the search bar).
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .floatingChrome(RoundedCornerShape(28.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag("bottom_app_bar"),
-        containerColor = background,
-        contentColor = foreground,
-        tonalElevation = 4.dp,
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        actions = {
+        verticalAlignment = Alignment.CenterVertically
+    ) {
             BottomBarTab(
                 label = stringResource(R.string.nav_library),
                 icon = Icons.Default.Home,
@@ -155,11 +160,14 @@ fun NaatBottomNavigation(
                             .background(foreground.copy(alpha = ringAlpha))
                     )
                 }
+                val fabInteraction = remember { MutableInteractionSource() }
                 FloatingActionButton(
                     onClick = onAddRequested,
+                    interactionSource = fabInteraction,
                     modifier = Modifier
                         .testTag("nav_tab_add")
-                        .scale(fabScale),
+                        .scale(fabScale)
+                        .pressScale(fabInteraction, pressedScale = 0.92f),
                     containerColor = foreground,
                     contentColor = background,
                     elevation = FloatingActionButtonDefaults.elevation()
@@ -180,8 +188,7 @@ fun NaatBottomNavigation(
                 modifier = Modifier.weight(1f),
                 testTag = "nav_tab_settings"
             )
-        }
-    )
+    }
 }
 
 @Composable
@@ -194,15 +201,32 @@ private fun BottomBarTab(
     testTag: String
 ) {
     val foreground = MaterialTheme.colorScheme.onBackground
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    // Defined click behaviour (audit): ripple back on (it was disabled,
+    // so taps felt dead), clipped to the tab shape, spring shrink while
+    // pressed, one light haptic tick on an actual switch.
+    val indicatorColor by animateColorAsState(
+        targetValue = if (selected) foreground.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 220),
+        label = "tab_indicator"
+    )
     Column(
         modifier = modifier
             .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .pressScale(interactionSource, pressedScale = 0.94f)
             .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null,
+                interactionSource = interactionSource,
+                indication = ripple(),
                 // Re-selecting an active top-level tab must remain inert; otherwise
                 // it can restart UI work and cause the visual flash P4e removed.
-                onClick = { if (!selected) onClick() }
+                onClick = {
+                    if (!selected) {
+                        Haptics.tapTick(context)
+                        onClick()
+                    }
+                }
             )
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -211,7 +235,7 @@ private fun BottomBarTab(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(100))
-                .background(if (selected) foreground.copy(alpha = 0.10f) else Color.Transparent)
+                .background(indicatorColor)
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -224,7 +248,7 @@ private fun BottomBarTab(
         }
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) foreground else foreground.copy(alpha = 0.55f)
         )
@@ -251,8 +275,13 @@ fun GlobalMiniPlayer(
     val durationMs by controller.duration.collectAsStateWithLifecycle()
     val preparing by controller.isPreparing.collectAsStateWithLifecycle()
 
-    val current = nowPlaying
-    if (current == null || !hasSession) return
+    // Keep the last entry through the shrink-out exit: stop() clears
+    // the session instantly, and returning empty here would hollow
+    // the pill while it is still animating away (jerk audit).
+    var lastCurrent by remember { mutableStateOf(nowPlaying) }
+    if (nowPlaying != null) lastCurrent = nowPlaying
+    val current = nowPlaying ?: lastCurrent
+    if (current == null) return
 
     // Per-entry title: the playing entry's own override wins, else the global
     // title font; AUTO is script-aware on this title's script.
@@ -263,23 +292,26 @@ fun GlobalMiniPlayer(
     )
 
     val fg = MaterialTheme.colorScheme.onBackground
+    val miniInteraction = remember { MutableInteractionSource() }
+    // Floating pill above the nav pill (audit: two solid stacked
+    // bars read as one heavy block; nothing floated, so no depth).
+    // Solid fill, flat outline — no glass (owner order 2026-12-21).
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .pressScale(miniInteraction, pressedScale = 0.985f)
+            .floatingChrome(RoundedCornerShape(24.dp))
             .testTag("mini_player")
     ) {
-        // Hairline matching the nav bar's top divider
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(MaterialTheme.colorScheme.outline)
-        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .clickable(onClick = onOpen)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(
+                    interactionSource = miniInteraction,
+                    indication = ripple(),
+                    onClick = onOpen
+                )
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .testTag("mini_player_row"),
             verticalAlignment = Alignment.CenterVertically
@@ -323,22 +355,42 @@ fun GlobalMiniPlayer(
             IconButton(
                 onClick = { controller.togglePlayPause() },
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("mini_player_play_pause")
             ) {
-                if (preparing && !isPlaying) {
-                    CircularProgressIndicator(
-                        color = fg,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) stringResource(R.string.common_pause) else stringResource(R.string.common_play),
-                        tint = fg,
-                        modifier = Modifier.size(26.dp)
-                    )
+                // Play/pause/preparing crossfade instead of swapping
+                // glyphs in one frame.
+                AnimatedContent(
+                    targetState = when {
+                        preparing && !isPlaying -> 0
+                        isPlaying -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        (fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.8f))
+                            .togetherWith(fadeOut(tween(120)))
+                    },
+                    label = "mini_play_state"
+                ) { playState ->
+                    when (playState) {
+                        0 -> CircularProgressIndicator(
+                            color = fg,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        1 -> Icon(
+                            imageVector = Icons.Default.Pause,
+                            contentDescription = stringResource(R.string.common_pause),
+                            tint = fg,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.common_play),
+                            tint = fg,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
             }
             // Dismiss (approved): full stop via the same controller.stop()
@@ -348,7 +400,7 @@ fun GlobalMiniPlayer(
             IconButton(
                 onClick = { controller.stop() },
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("mini_player_close")
             ) {
                 Icon(

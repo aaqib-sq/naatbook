@@ -163,7 +163,10 @@
 
     <!-- Library -->
     <string name="library_search_cd">تلاش کا نشان</string>
-    <string name="library_search_hint">نعتیں، شعرا، اشعار تلاش کریں...</string>
+    <string name="library_search_hint">عنوان یا اشعار سے تلاش کریں...</string>
+    <string name="library_search_back_cd">تلاش سے واپس</string>
+    <string name="library_search_empty_title">اپنی لائبریری میں تلاش کریں</string>
+    <string name="library_search_empty_body">عنوان لکھیں، یا اشعار کی کوئی سطر۔\nنتائج یہیں آتے جائیں گے۔</string>
     <string name="library_clear_search">تلاش صاف کریں</string>
     <string name="library_voice_prompt">نعت کا لفظ بولیں...</string>
     <string name="library_stt_unsupported">آواز سے تلاش سہولت میسر نہیں یا آف لائن ہے</string>
@@ -186,7 +189,7 @@
         <item quantity="other">%1$d نتائج</item>
     </plurals>
     <string name="library_empty_favorites">ابھی کوئی پسندیدہ نہیں۔\nکسی اندراج کو دل کے نشان سے پسندیدہ بنائیں، وہ یہاں نظر آئے گا۔</string>
-    <string name="library_empty_search">کوئی نتیجہ نہیں ملا۔\nکوئی اور عنوان، شاعر یا شعر آزمائیں۔</string>
+    <string name="library_empty_search">کوئی نتیجہ نہیں ملا۔\nکوئی اور عنوان یا شعر آزمائیں۔</string>
     <string name="library_back_cd">فولڈرز پر واپس</string>
     <string name="library_empty_folder">اس فولڈر میں ابھی کوئی اندراج نہیں۔\nنیچے (+) دبا کر اپنا پہلا اندراج شامل کریں!</string>
     <string name="library_delete_title">یہ اندراج حذف کریں؟</string>

@@ -273,6 +273,25 @@ class NaatViewModel @Inject constructor(
     private val _showFavoritesOnly = MutableStateFlow(false)
     val showFavoritesOnly: StateFlow<Boolean> = _showFavoritesOnly.asStateFlow()
 
+    /**
+     * Dedicated search mode (owner order 2026-12-21, Instagram-style):
+     * tapping the search pill leaves the library behind and opens a
+     * clean search screen; Back / the back arrow exits it, clears the
+     * query, and restores the library exactly as it was (folder,
+     * favorites filter and scroll positions all live outside this flag,
+     * so nothing else needs restoring). Opening an entry from the
+     * results and coming back lands in search mode with the query kept.
+     */
+    private val _searchMode = MutableStateFlow(false)
+    val searchMode: StateFlow<Boolean> = _searchMode.asStateFlow()
+    fun enterSearchMode() { _searchMode.value = true }
+    fun exitSearchMode() {
+        _searchMode.value = false
+        _searchQuery.value = ""
+        _searchWholeLibrary.value = false
+        _searchMode.value = false
+    }
+
     private val _searchWholeLibrary = MutableStateFlow(false)
     /** Search-scope escape: while true, an active search ignores the folder. */
     val searchWholeLibrary: StateFlow<Boolean> = _searchWholeLibrary.asStateFlow()
