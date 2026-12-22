@@ -4,14 +4,17 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import com.aistudio.mynaatnotebook.R
 import com.aistudio.mynaatnotebook.data.DriveSyncInterval
 import com.aistudio.mynaatnotebook.data.SettingsStore
 import com.aistudio.mynaatnotebook.data.shouldAutoSync
 import com.aistudio.mynaatnotebook.data.drive.DriveBackupInfo
 import com.aistudio.mynaatnotebook.data.drive.DriveException
+import com.aistudio.mynaatnotebook.data.drive.DriveSyncAuthBridge
 import com.aistudio.mynaatnotebook.data.drive.DriveSyncManager
-import com.aistudio.mynaatnotebook.data.drive.SyncOutcome
+import com.aistudio.mynaatnotebook.data.drive.DriveSyncScheduler
+import com.aistudio.mynaatnotebook.data.drive.DriveSyncWorker
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.common.api.ApiException
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -26,18 +29,22 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 
 /**
- * Google Drive backup state for Settings: connection, manual sync,
- * restore (download, then the shared merge/replace dialog takes over),
- * disconnect, and the opt-in auto-sync check on app open.
+ * Google Drive backup state for Settings: connection, WorkManager-backed sync
+ * (manual + foreground + periodic Daily/Weekly background auto-sync), restore
+ * (download, then the shared merge/replace dialog takes over), and disconnect.
  *
- * Result messages go through the shared [StatusReporter], like backup.
+ * Sync execution lives in [DriveSyncWorker] (WorkManager + `dataSync` foreground
+ * service) so uploads survive screen-off, backgrounding, and process death.
  */
 @HiltViewModel
 class DriveViewModel @Inject constructor(
     private val driveManager: DriveSyncManager,
+    private val driveScheduler: DriveSyncScheduler,
+    private val authBridge: DriveSyncAuthBridge,
     private val settingsStore: SettingsStore,
     private val statusReporter: StatusReporter
 ) : ViewModel() {
@@ -88,6 +95,10 @@ class DriveViewModel @Inject constructor(
     private val _operation = MutableStateFlow<DriveOp?>(null)
     val operation: StateFlow<DriveOp?> = _operation.asStateFlow()
 
+    private val _syncWaitingNetwork = MutableStateFlow(false)
+    /** True when a manual/foreground sync is queued waiting for internet connectivity. */
+    val syncWaitingNetwork: StateFlow<Boolean> = _syncWaitingNetwork.asStateFlow()
+
     private val _pendingRestoreUri = MutableStateFlow<Uri?>(null)
     /** Downloaded Drive backup awaiting the merge/replace choice. */
     val pendingRestoreUri: StateFlow<Uri?> = _pendingRestoreUri.asStateFlow()
@@ -107,14 +118,22 @@ class DriveViewModel @Inject constructor(
     private enum class PendingAction { NONE, SYNC, DOWNLOAD }
     private var pendingAction = PendingAction.NONE
 
-    /** The in-flight Drive sync/download coroutine, so the UI can cancel it. */
-    private var driveJob: Job? = null
+    /** The in-flight Drive restore download coroutine (sync runs in WorkManager). */
+    private var downloadJob: Job? = null
+    private var isDownloading: Boolean = false
+    private var activeSyncWorkId: UUID? = null
+    private var workerSyncActive: Boolean = false
 
-    /** Audit TOP 4: stop an in-progress Drive sync or restore download. The
-     * manager checks in per 1 MiB chunk; a partially uploaded backup simply
-     * never completes (the resumable session is abandoned). */
+    /** Stop an in-progress Drive sync (WorkManager) or restore download. */
     fun cancelDriveWork() {
-        driveJob?.cancel()
+        if (isDownloading) {
+            downloadJob?.cancel()
+            return
+        }
+        val workId = activeSyncWorkId
+        viewModelScope.launch {
+            driveScheduler.cancelActiveSync(workId)
+        }
     }
 
     init {
@@ -135,16 +154,71 @@ class DriveViewModel @Inject constructor(
                 email != null && isSyncStale(at, System.currentTimeMillis())
             }.collect { _staleReminder.value = it }
         }
+        // Mirror recoverable consent intents emitted by DriveSyncWorker.
+        viewModelScope.launch {
+            authBridge.consentIntent.collect { intent ->
+                if (intent != null) {
+                    pendingAction = PendingAction.SYNC
+                    _consentIntent.value = intent
+                    authBridge.consumeConsentIntent()
+                }
+            }
+        }
+        // Observe WorkManager sync state so progress survives screen-off, rotation, and restarts.
+        viewModelScope.launch {
+            driveScheduler.observeSyncWork().collect { infos ->
+                // Ignore idle periodic schedules waiting for their next day/week window.
+                val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+                val queuedOneTime = infos.firstOrNull {
+                    DriveSyncScheduler.TAG_PERIODIC !in it.tags &&
+                        (it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED)
+                }
+                val active = running ?: queuedOneTime
+                activeSyncWorkId = active?.id
+                workerSyncActive = active != null
+
+                if (isDownloading) return@collect
+                if (active != null) {
+                    _isSyncing.value = true
+                    _operation.value = DriveOp.SYNC
+                    val waiting = active.state == WorkInfo.State.ENQUEUED ||
+                        active.state == WorkInfo.State.BLOCKED
+                    _syncWaitingNetwork.value = waiting
+                    _progress.value = if (!waiting) {
+                        active.progress.getFloat(DriveSyncWorker.KEY_PROGRESS, 0f).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                } else {
+                    _syncWaitingNetwork.value = false
+                    _operation.value = null
+                    _progress.value = null
+                    _isSyncing.value = false
+                }
+            }
+        }
         // The Google sign-in cache is the source of truth; mirror it into
-        // the store so the UI survives process death either way.
+        // the store and reconcile the background periodic schedule.
         viewModelScope.launch {
             val accountEmail = driveManager.signedInAccount()?.email
             val stored = settingsStore.driveEmail.first()
-            if (accountEmail != null && stored != accountEmail) {
-                settingsStore.setDriveEmail(accountEmail)
-            } else if (accountEmail == null && stored != null) {
-                settingsStore.clearDriveState()
+            val connected = when {
+                accountEmail != null -> {
+                    if (stored != accountEmail) settingsStore.setDriveEmail(accountEmail)
+                    true
+                }
+                stored != null -> {
+                    settingsStore.clearDriveState()
+                    driveManager.clearPendingUpload()
+                    false
+                }
+                else -> false
             }
+            driveScheduler.reconcilePeriodicAutoSync(
+                connected = connected,
+                autoSyncEnabled = settingsStore.driveAutoSync.first(),
+                interval = settingsStore.driveSyncInterval.first()
+            )
         }
     }
 
@@ -159,26 +233,26 @@ class DriveViewModel @Inject constructor(
             statusReporter.show(R.string.status_drive_sign_in_failed)
             return
         }
-        viewModelScope.launch { settingsStore.setDriveEmail(email) }
+        viewModelScope.launch {
+            settingsStore.setDriveEmail(email)
+            driveScheduler.reconcilePeriodicAutoSync(
+                connected = true,
+                autoSyncEnabled = settingsStore.driveAutoSync.first(),
+                interval = settingsStore.driveSyncInterval.first()
+            )
+        }
         statusReporter.show(R.string.status_drive_connected, email)
-        // Audit round 2 (S1): never upload blindly on sign-in. If Drive
-        // already holds backups, this device may be a fresh install whose
-        // (possibly empty) library must not become the newest backup —
-        // point at Restore instead. Only a genuinely empty Drive folder
-        // gets the immediate first backup. If the check itself fails,
-        // upload nothing; "Sync now" stays one tap away and is guarded.
+        // Audit round 2 (S1): never upload blindly on sign-in.
         viewModelScope.launch {
             driveManager.remoteBackups()
                 .onSuccess { existing ->
                     if (existing.isEmpty()) {
-                        runSync(manual = true)
+                        enqueueManualSync()
                     } else {
                         statusReporter.show(R.string.status_drive_restore_available)
                     }
                 }
                 .onFailure { error ->
-                    // Audit 03 H3: the check failing used to be silent —
-                    // the user saw "connected" and assumed a backup ran.
                     if (error !is CancellationException) {
                         statusReporter.show(R.string.status_drive_check_failed)
                     }
@@ -186,55 +260,16 @@ class DriveViewModel @Inject constructor(
         }
     }
 
-    fun syncNow() = runSync(manual = true)
+    fun syncNow() = enqueueManualSync()
 
-    private fun runSync(manual: Boolean) {
-        if (_isSyncing.value) return
+    private fun enqueueManualSync() {
+        if (_isSyncing.value || isDownloading || workerSyncActive) return
         _isSyncing.value = true
         _operation.value = DriveOp.SYNC
         _progress.value = 0f
-        driveJob = viewModelScope.launch {
-            try {
-                if (manual) statusReporter.show(R.string.status_drive_syncing)
-                driveManager.syncNow(
-                    onProgress = { p -> _progress.value = p.coerceIn(0f, 1f) }
-                )
-                    .onSuccess { outcome ->
-                        when (outcome) {
-                            is SyncOutcome.Uploaded -> {
-                                statusReporter.showPlural(
-                                    R.plurals.status_drive_sync_success, outcome.count, outcome.count
-                                )
-                                // Nine-fixes (flaw 3): the backup is saved,
-                                // but say plainly that some audio went missing.
-                                if (outcome.skippedAudio > 0) {
-                                    statusReporter.showPlural(
-                                        R.plurals.status_export_audio_skipped,
-                                        outcome.skippedAudio, outcome.skippedAudio
-                                    )
-                                }
-                            }
-                            // Nine-fixes (flaw 2): an empty library never
-                            // syncs — no confirm dialog anymore, just say
-                            // nothing was backed up. The old forced path
-                            // (confirmEmptySync) is closed entirely.
-                            SyncOutcome.SkippedEmpty ->
-                                statusReporter.show(R.string.status_drive_empty_skipped)
-                        }
-                    }
-                    .onFailure { error ->
-                        if (error is CancellationException) {
-                            statusReporter.show(R.string.status_cancelled)
-                        } else {
-                            handleDriveError(error, PendingAction.SYNC)
-                        }
-                    }
-            } finally {
-                _operation.value = null
-                _progress.value = null
-                _isSyncing.value = false
-                driveJob = null
-            }
+        viewModelScope.launch {
+            driveScheduler.enqueueManualSync()
+            statusReporter.show(R.string.status_drive_sync_queued)
         }
     }
 
@@ -244,10 +279,11 @@ class DriveViewModel @Inject constructor(
      * chooser — restore never silently means "the newest".
      */
     fun restoreLatest() {
-        if (_isSyncing.value) return
+        if (_isSyncing.value || isDownloading || workerSyncActive) return
+        isDownloading = true
         _isSyncing.value = true
         _operation.value = DriveOp.DOWNLOAD
-        driveJob = viewModelScope.launch {
+        downloadJob = viewModelScope.launch {
             try {
                 driveManager.remoteBackups()
                     .onSuccess { backups ->
@@ -256,10 +292,6 @@ class DriveViewModel @Inject constructor(
                                 statusReporter.show(R.string.status_drive_no_backup)
                             backups.size == 1 -> downloadById(backups.first().fileId)
                             else -> {
-                                // Nine-fixes (flaw 9): preview the first few
-                                // titles of each backup so the chooser names
-                                // what's inside. A failed peek just leaves
-                                // that backup without a preview.
                                 val enriched = backups.map { info ->
                                     val titles = driveManager.peekBackupTitles(info.fileId)
                                         .getOrNull() ?: emptyList()
@@ -277,10 +309,13 @@ class DriveViewModel @Inject constructor(
                         }
                     }
             } finally {
-                _operation.value = null
-                _progress.value = null
-                _isSyncing.value = false
-                driveJob = null
+                isDownloading = false
+                downloadJob = null
+                if (!workerSyncActive) {
+                    _operation.value = null
+                    _progress.value = null
+                    _isSyncing.value = false
+                }
             }
         }
     }
@@ -288,18 +323,22 @@ class DriveViewModel @Inject constructor(
     /** The user picked one backup in the restore chooser: download it. */
     fun chooseRestoreBackup(info: DriveBackupInfo) {
         _restoreChoices.value = null
-        if (_isSyncing.value) return
+        if (_isSyncing.value || isDownloading || workerSyncActive) return
+        isDownloading = true
         _isSyncing.value = true
         _operation.value = DriveOp.DOWNLOAD
         _progress.value = 0f
-        driveJob = viewModelScope.launch {
+        downloadJob = viewModelScope.launch {
             try {
                 downloadById(info.fileId)
             } finally {
-                _operation.value = null
-                _progress.value = null
-                _isSyncing.value = false
-                driveJob = null
+                isDownloading = false
+                downloadJob = null
+                if (!workerSyncActive) {
+                    _operation.value = null
+                    _progress.value = null
+                    _isSyncing.value = false
+                }
             }
         }
     }
@@ -339,7 +378,7 @@ class DriveViewModel @Inject constructor(
             return
         }
         when (action) {
-            PendingAction.SYNC -> runSync(manual = true)
+            PendingAction.SYNC -> enqueueManualSync()
             PendingAction.DOWNLOAD -> restoreLatest()
             PendingAction.NONE -> Unit
         }
@@ -347,23 +386,36 @@ class DriveViewModel @Inject constructor(
 
     fun setAutoSync(enabled: Boolean) {
         _autoSync.value = enabled
-        viewModelScope.launch { settingsStore.setDriveAutoSync(enabled) }
+        viewModelScope.launch {
+            settingsStore.setDriveAutoSync(enabled)
+            driveScheduler.reconcilePeriodicAutoSync(
+                connected = settingsStore.driveEmail.first() != null,
+                autoSyncEnabled = enabled,
+                interval = settingsStore.driveSyncInterval.first()
+            )
+        }
     }
 
     fun setSyncInterval(interval: DriveSyncInterval) {
         _syncInterval.value = interval
-        viewModelScope.launch { settingsStore.setDriveSyncInterval(interval) }
+        viewModelScope.launch {
+            settingsStore.setDriveSyncInterval(interval)
+            driveScheduler.reconcilePeriodicAutoSync(
+                connected = settingsStore.driveEmail.first() != null,
+                autoSyncEnabled = settingsStore.driveAutoSync.first(),
+                interval = interval
+            )
+        }
     }
 
     /**
-     * Auto-sync check, called when the app comes to the foreground: if the
-     * feature is on and the library changed since the last sync, upload a
-     * fresh backup quietly (only failures and the success receipt surface).
-     * The pure [shouldAutoSync] rule decides whether the chosen interval
-     * has elapsed; manual "Sync now" never passes through it.
+     * Foreground auto-sync check (called on app open): if auto-sync is on and
+     * the library changed + interval elapsed, enqueue background WorkManager sync
+     * (silent, resumable, survives screen-off). Periodic Daily/Weekly schedules
+     * also run independently via WorkManager even when the app stays closed.
      */
     fun maybeAutoSync() {
-        if (_isSyncing.value) return
+        if (_isSyncing.value || isDownloading || workerSyncActive) return
         viewModelScope.launch {
             if (settingsStore.driveEmail.first() == null) return@launch
             if (!settingsStore.driveAutoSync.first()) return@launch
@@ -376,13 +428,17 @@ class DriveViewModel @Inject constructor(
                     lastSyncAtMs = settingsStore.driveLastSyncAt.first(),
                     nowMs = System.currentTimeMillis()
                 )
-            ) runSync(manual = false)
+            ) {
+                driveScheduler.enqueueAutoSync()
+            }
         }
     }
 
     fun disconnect() {
         viewModelScope.launch {
+            driveScheduler.cancelAllSyncWork()
             driveManager.signOut()
+            driveManager.clearPendingUpload()
             settingsStore.clearDriveState()
             statusReporter.show(R.string.status_drive_disconnected)
         }
@@ -399,14 +455,13 @@ class DriveViewModel @Inject constructor(
             driveError?.noBackup == true ->
                 statusReporter.show(R.string.status_drive_no_backup)
             driveError?.needsReconnect == true -> {
-                viewModelScope.launch { settingsStore.clearDriveState() }
+                viewModelScope.launch {
+                    driveScheduler.cancelAllSyncWork()
+                    driveManager.clearPendingUpload()
+                    settingsStore.clearDriveState()
+                }
                 statusReporter.show(R.string.status_drive_reconnect_needed)
             }
-            // Audit fix M3: only the LOCALIZED resId reaches the user —
-            // the raw English DriveException message (sometimes raw API/IO
-            // text) stays in the logs, never in a toast, in either language.
-            // The dedicated branches above already cover consent, no-backup
-            // and reconnect cases before this fallthrough runs.
             action == PendingAction.DOWNLOAD -> statusReporter.show(
                 R.string.status_drive_download_failed,
                 StatusMessage.Res(driveError?.resId ?: R.string.status_error_unknown)

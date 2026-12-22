@@ -26,6 +26,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -93,8 +95,13 @@ class BackupManager @Inject constructor(
         const val MAX_ENTRIES = 10_000
         const val MAX_JSON_BYTES = 16L * 1024 * 1024
         const val MAX_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
-        const val BUFFER_SIZE = 32 * 1024
+        const val BUFFER_SIZE = 64 * 1024
+        const val STALE_TEMP_MAX_AGE_MS = 6L * 60L * 60L * 1000L
         val V2_AUDIO_NAME = Regex("^audio/([0-9a-f]{64})\\.([a-z0-9]{1,8})$")
+        // Already-compressed codecs gain ~0% from DEFLATE while burning CPU.
+        val COMPRESSED_AUDIO_EXTENSIONS = setOf(
+            "m4a", "mp3", "aac", "ogg", "opus", "flac", "wma", "amr", "3gp", "mp4", "webm", "mkv"
+        )
     }
 
     /** Shared Downloads folder for emergency exports — same folder the normal export uses. */
@@ -165,8 +172,8 @@ class BackupManager @Inject constructor(
     ): ExportResult {
         onProgress(0.05f)
         val naats = repository.allNaats.first()
-        onProgress(0.15f)
-        val audioIndex = buildAudioIndex(naats) { p -> onProgress(0.15f + p * 0.15f) }
+        onProgress(0.10f)
+        val audioIndex = buildAudioIndex(naats) { p -> onProgress(0.10f + p * 0.10f) }
         val entries = JSONArray()
         naats.forEach { naat ->
             currentCoroutineContext().ensureActive()
@@ -216,34 +223,83 @@ class BackupManager @Inject constructor(
             put("entries", entries)
             put("customFonts", fontsJson)
         }
-        onProgress(0.35f)
+        val manifestText = root.toString()
+        val audioList = if (entriesOnly) emptyList() else audioIndex.uniqueFiles.toList()
+        val totalPayloadBytes = (manifestText.length.toLong() +
+            audioList.sumOf { it.source.length().coerceAtLeast(0L) } +
+            customFonts.sumOf { it.second.length().coerceAtLeast(0L) }).coerceAtLeast(1L)
+        var writtenBytes = 0L
+        var lastReported = 0.22f
+        fun reportWriteProgress() {
+            val fraction = (writtenBytes.toDouble() / totalPayloadBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            val mapped = 0.22f + fraction * 0.68f
+            if (mapped - lastReported >= 0.01f || fraction >= 1f) {
+                lastReported = mapped
+                onProgress(mapped)
+            }
+        }
+        onProgress(0.22f)
 
         FileOutputStream(stagedZip).use { fileOutput ->
-            val buffered = BufferedOutputStream(fileOutput)
-            val zip = ZipOutputStream(buffered)
+            val buffered = BufferedOutputStream(fileOutput, BUFFER_SIZE)
+            val zip = ZipOutputStream(buffered).apply {
+                // Fast deflate for manifest JSON, fonts, and uncompressed audio (.wav).
+                // Compressed audio formats bypass deflate completely via ZipEntry.STORED.
+                setLevel(Deflater.BEST_SPEED)
+            }
             try {
                 zip.putNextEntry(ZipEntry(DATA_ENTRY))
-                // Audit 05 M3: write the manifest through a Writer in one
-                // pass instead of holding the whole JSON text AND its
-                // UTF-8 byte copy at once (the old toString(4).toByteArray
-                // doubled the peak). Full token streaming is not available:
-                // Android's org.json JSONObject has no write(Writer).
+                // Audit 05 M3: write compact manifest JSON directly through a Writer
+                // without extra pretty-print whitespace or holding a second byte array.
                 val manifestWriter = java.io.OutputStreamWriter(zip, Charsets.UTF_8)
-                manifestWriter.write(root.toString(4))
+                manifestWriter.write(manifestText)
                 manifestWriter.flush()
                 zip.closeEntry()
-                val audioList = if (entriesOnly) emptyList() else audioIndex.uniqueFiles.toList()
-                audioList.forEachIndexed { index, packed ->
+                writtenBytes += manifestText.length.toLong()
+                reportWriteProgress()
+
+                audioList.forEach { packed ->
                     currentCoroutineContext().ensureActive()
-                    zip.putNextEntry(ZipEntry(packed.relativePath))
-                    FileInputStream(packed.source).use { it.copyToCancellable(zip) }
-                    zip.closeEntry()
-                    onProgress(0.35f + (index + 1f) / audioList.size.coerceAtLeast(1) * 0.45f)
+                    val ext = packed.relativePath.substringAfterLast('.', "").lowercase()
+                    if (ext in COMPRESSED_AUDIO_EXTENSIONS) {
+                        val (length, crcValue) = computeSizeAndCrc32(packed.source)
+                        val entry = ZipEntry(packed.relativePath).apply {
+                            method = ZipEntry.STORED
+                            size = length
+                            compressedSize = length
+                            crc = crcValue
+                        }
+                        zip.putNextEntry(entry)
+                        val copied = FileInputStream(packed.source).use { input ->
+                            input.copyToCancellable(zip) { chunk ->
+                                writtenBytes += chunk
+                                reportWriteProgress()
+                            }
+                        }
+                        if (copied != length) {
+                            throw IOException("Audio file changed while building backup: ${packed.relativePath}")
+                        }
+                        zip.closeEntry()
+                    } else {
+                        zip.putNextEntry(ZipEntry(packed.relativePath))
+                        FileInputStream(packed.source).use { input ->
+                            input.copyToCancellable(zip) { chunk ->
+                                writtenBytes += chunk
+                                reportWriteProgress()
+                            }
+                        }
+                        zip.closeEntry()
+                    }
                 }
                 customFonts.forEach { (font, file) ->
                     currentCoroutineContext().ensureActive()
                     zip.putNextEntry(ZipEntry("$V2_FONTS_PREFIX${font.fileName}"))
-                    FileInputStream(file).use { it.copyToCancellable(zip) }
+                    FileInputStream(file).use { input ->
+                        input.copyToCancellable(zip) { chunk ->
+                            writtenBytes += chunk
+                            reportWriteProgress()
+                        }
+                    }
                     zip.closeEntry()
                 }
                 zip.finish()
@@ -254,7 +310,7 @@ class BackupManager @Inject constructor(
                 zip.close()
             }
         }
-        onProgress(0.85f)
+        onProgress(0.95f)
         // Nine-fixes (flaw 3): an entries-only export leaves audio out by
         // design, so only a FULL export reports audio that went missing.
         return ExportResult(naats.size, if (entriesOnly) 0 else audioIndex.skippedAudioEntries)
@@ -380,20 +436,52 @@ class BackupManager @Inject constructor(
         onProgress: (Float) -> Unit = {}
     ): Result<ExportResult> = withContext(Dispatchers.IO) {
         audioFiles.exclusive {
-            val stagedZip = File(context.cacheDir, "backup-export-${UUID.randomUUID()}.zip")
+            val parent = target.parentFile ?: context.cacheDir
+            parent.mkdirs()
+            val stagedZip = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
             runCatching {
                 val exportResult = writeBackupZip(stagedZip, onProgress, entriesOnly)
-                target.parentFile?.mkdirs()
-                FileInputStream(stagedZip).use { input ->
-                    FileOutputStream(target).use { output ->
-                        input.copyToCancellable(output)
-                        output.fd.sync()
+                // Same-directory rename avoids copying and fsyncing the entire ZIP twice.
+                if (target.exists() && !target.delete()) {
+                    // On some filesystems renameTo overwrites anyway; continue to attempt it.
+                }
+                if (!stagedZip.renameTo(target)) {
+                    FileInputStream(stagedZip).use { input ->
+                        FileOutputStream(target).use { output ->
+                            input.copyToCancellable(output)
+                            output.fd.sync()
+                        }
                     }
                 }
+                onProgress(1f)
                 exportResult
             }.onFailure {
                 Log.e("BackupManager", "File export failed", it)
             }.also { stagedZip.delete() }
+        }
+    }
+
+    /**
+     * Deletes abandoned backup staging files left behind if the OS killed the
+     * process mid-export/import/peek. Never touches Drive's live staged zip
+     * (`drive-sync-upload.zip`), which DriveSyncManager manages alongside its
+     * persisted resumable upload session.
+     */
+    suspend fun pruneStaleBackupTemps(maxAgeMs: Long = STALE_TEMP_MAX_AGE_MS) = withContext(Dispatchers.IO) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        context.cacheDir.listFiles()?.forEach { file ->
+            if (file.lastModified() >= cutoff) return@forEach
+            val name = file.name
+            val isStale = name.startsWith("backup-export-") ||
+                name.startsWith("backup-import-") ||
+                name.startsWith("drive-peek-") ||
+                (name.startsWith(".drive-sync-upload.zip.") && name.endsWith(".tmp")) ||
+                (name.startsWith(".naatbook-backup-") && name.endsWith(".tmp"))
+            if (isStale) {
+                runCatching {
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                }
+            }
         }
     }
 
@@ -1160,7 +1248,10 @@ class BackupManager @Inject constructor(
      * chunk, so the Cancel button actually stops the work instead of waiting
      * for a multi-hundred-megabyte copy to finish.
      */
-    private suspend fun InputStream.copyToCancellable(out: OutputStream): Long {
+    private suspend fun InputStream.copyToCancellable(
+        out: OutputStream,
+        onBytes: (Long) -> Unit = {}
+    ): Long {
         val buffer = ByteArray(BUFFER_SIZE)
         var copied = 0L
         while (true) {
@@ -1169,8 +1260,26 @@ class BackupManager @Inject constructor(
             if (count < 0) break
             out.write(buffer, 0, count)
             copied += count
+            onBytes(count.toLong())
         }
         return copied
+    }
+
+    /** Computes exact byte length and CRC-32 for a ZipEntry.STORED audio payload. */
+    private suspend fun computeSizeAndCrc32(file: File): Pair<Long, Long> {
+        val crc = CRC32()
+        var total = 0L
+        val buffer = ByteArray(BUFFER_SIZE)
+        FileInputStream(file).use { input ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                crc.update(buffer, 0, count)
+                total += count
+            }
+        }
+        return total to crc.value
     }
 
     private suspend fun copyEntry(

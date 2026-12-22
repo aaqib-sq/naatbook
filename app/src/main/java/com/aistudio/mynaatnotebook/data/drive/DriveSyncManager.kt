@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -36,19 +37,22 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.concurrent.thread
 
 /**
- * A Drive sync failure with enough structure for the UI to react:
- * reconnect the account, ask for consent, or report "no backup yet".
+ * A Drive sync failure with enough structure for the UI and WorkManager to react:
+ * reconnect the account, ask for consent, retry transient errors, or report "no backup yet".
  */
 class DriveException(
     message: String,
     val needsReconnect: Boolean = false,
     val noBackup: Boolean = false,
     val consentIntent: Intent? = null,
+    val isRetryable: Boolean = false,
     /**
      * Audit fix M3: the LOCALIZED string for the UI. The raw [message] is
      * English (sometimes raw API/IO text) and must never reach a toast —
@@ -57,6 +61,9 @@ class DriveException(
      */
     @StringRes val resId: Int = R.string.status_error_unknown
 ) : IOException(message)
+
+/** High-level stage reported while syncing so UI/notification copy stays accurate. */
+enum class SyncStage { PREPARING, UPLOADING, RESUMING, VERIFYING }
 
 /** One backup file stored in the Drive folder. */
 data class DriveBackupInfo(
@@ -105,7 +112,19 @@ sealed interface SyncOutcome {
     data object SkippedEmpty : SyncOutcome
 }
 
-private class DriveHttpException(val code: Int, message: String) : IOException(message)
+private class DriveHttpException(val code: Int, message: String) : IOException(message) {
+    val isRetryable: Boolean get() = code == 429 || code in 500..599
+}
+
+private class SessionExpiredException : IOException("Resumable upload session expired")
+
+private data class UploadedFileMeta(val id: String, val md5Checksum: String?)
+
+private sealed interface SessionStatus {
+    data class Complete(val meta: UploadedFileMeta) : SessionStatus
+    data class Incomplete(val nextOffset: Long) : SessionStatus
+    data object Expired : SessionStatus
+}
 
 /**
  * Google Drive sync for the same backup ZIP the local export produces.
@@ -114,7 +133,17 @@ private class DriveHttpException(val code: Int, message: String) : IOException(m
  * access uses the Drive REST API directly with an OAuth token for the
  * drive.file scope, so backups land in a normal, user-visible folder the
  * user can inspect in their own Drive app. Only the newest [KEEP_BACKUPS]
- * backups are kept; older ones are deleted after each successful upload.
+ * backups are kept (plus one pinned safe copy); older ones are deleted
+ * after each successful upload.
+ *
+ * Performance & reliability:
+ * - Reuses a cached folderId per account (invalidated on 404 or sign-out).
+ * - Streams uploads in 4 MiB chunks with a 64 KiB buffer (low memory, far fewer round-trips).
+ * - Drains/closes every HTTP response stream so keep-alive sockets are reused.
+ * - Uses a shared daemon ExecutorService instead of spawning a thread per chunk.
+ * - Requests `fields=id,md5Checksum` on upload completion to skip the extra GET.
+ * - Persists the resumable session URI + staged ZIP so transient drops and OS
+ *   worker restarts resume from the server-acknowledged byte offset.
  */
 @Singleton
 class DriveSyncManager @Inject constructor(
@@ -130,17 +159,27 @@ class DriveSyncManager @Inject constructor(
          * deletes it once the import no longer needs it (success or failure).
          */
         const val RESTORE_ZIP_NAME = "drive-restore.zip"
+        const val STAGED_UPLOAD_ZIP_NAME = "drive-sync-upload.zip"
         const val BACKUP_FILE_PREFIX = "naatbook-backup-"
         private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         private const val TOKEN_SCOPE = "oauth2:$DRIVE_FILE_SCOPE"
         private const val FILES_URL = "https://www.googleapis.com/drive/v3/files"
         private const val UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
-        private const val CHUNK_SIZE = 1_048_576 // 1 MiB; a multiple of 256 KiB, as resumable uploads require
-        // Audit 02 M2: 2 was too thin a window — one bad newest backup
-        // could evict the last good one before a restore noticed.
+        // 4 MiB: multiple of 256 KiB; uploads <= 4 MiB complete in a single PUT,
+        // while still finishing comfortably within readTimeout on slow mobile links.
+        private const val CHUNK_SIZE = 4 * 1024 * 1024
         private const val KEEP_BACKUPS = 3
-        private const val BUFFER_SIZE = 32 * 1024
+        private const val BUFFER_SIZE = 64 * 1024
+        private const val CONNECT_TIMEOUT_MS = 30_000
+        private const val READ_TIMEOUT_MS = 90_000
+        private const val MAX_CHUNK_RETRIES = 3
+        private val RETRY_BACKOFFS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+    }
+
+    private val threadCounter = AtomicInteger(1)
+    private val httpExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "drive-http-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
     }
 
     fun signInClient(): GoogleSignInClient {
@@ -158,98 +197,221 @@ class DriveSyncManager @Inject constructor(
         runCatching { signInClient().signOut() }
     }
 
+    /** Clears any saved resumable upload session and deletes the staged upload ZIP. */
+    suspend fun clearPendingUpload() = withContext(Dispatchers.IO) {
+        settingsStore.setDrivePendingSessionJson(null)
+        runCatching { File(context.cacheDir, STAGED_UPLOAD_ZIP_NAME).delete() }
+    }
+
     /** Fingerprint of the current library, for change detection. */
     suspend fun contentHash(): String = backupManager.contentHash()
 
     /**
-     * Build the backup ZIP and upload it to Drive, then prune old backups
-     * and record the sync bookkeeping.
+     * Build (or resume) the backup ZIP and upload it to Drive, verify MD5,
+     * prune old backups, and record the sync bookkeeping.
      *
-     * Empty-library guard (audit round 2, S1/S2; hardened by the
-     * nine-fixes round, flaw 2): an empty library NEVER uploads — there
-     * is nothing to back up, and an empty upload could evict real backups
-     * through rotation. The old "forced" escape is closed.
+     * Empty-library guard: an empty local library NEVER uploads.
+     *
+     * When [knownHash] is supplied (e.g. by auto-sync after checking change detection),
+     * we avoid reading Room + fonts a second time.
+     *
+     * [isUserCancel] distinguishes an explicit user cancel (which discards the staged
+     * ZIP, resumable session, and any orphan remote file) from an OS worker stop
+     * (which preserves the session so WorkManager's retry resumes where it left off).
      */
     suspend fun syncNow(
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        knownHash: String? = null,
+        onStage: (SyncStage) -> Unit = {},
+        isUserCancel: suspend () -> Boolean = { settingsStore.isDriveCancelRequested() }
     ): Result<SyncOutcome> = withContext(Dispatchers.IO) {
         runCatching {
-            withApi { token ->
-                val folderId = ensureFolder(token)
-                val hash = backupManager.contentHash()
-                val staged = File(context.cacheDir, "drive-sync-upload.zip")
-                try {
-                    val exportResult = backupManager.exportBackupToFile(staged) { p ->
-                        onProgress(p * 0.3f)
-                    }.getOrThrow()
-                    val count = exportResult.count
-                    // The entry count rides in the file name so an empty
-                    // backup is recognizable at a glance in the Drive app.
-                    val name = BACKUP_FILE_PREFIX +
-                        SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
-                        "-n$count.zip"
-                    if (DriveSyncPolicy.decideUpload(count) ==
-                        UploadDecision.SKIP_EMPTY_OVER_EXISTING
-                    ) {
-                        SyncOutcome.SkippedEmpty
-                    } else {
-                        var uploadedId: String? = null
-                        try {
-                            uploadedId = uploadBackup(token, folderId, staged, name) { p ->
-                                onProgress(0.3f + p * 0.7f)
-                            }
-                            // Audit 02 M2: verify the bytes Drive stored
-                            // match the local zip before rotation trusts
-                            // this upload as the newest good backup. A
-                            // mismatch deletes the bad copy and fails the
-                            // sync, so older backups stay untouched.
-                            val newId = uploadedId
-                            if (newId != null) {
-                                val remoteMd5 = runCatching { remoteMd5(token, newId) }.getOrNull()
-                                if (remoteMd5 != null &&
-                                    !remoteMd5.equals(md5Hex(staged), ignoreCase = true)
-                                ) {
-                                    runCatching { deleteFile(token, newId) }
-                                    throw DriveException(
-                                        "Upload verification failed — please sync again",
-                                        resId = R.string.status_drive_error_verify
+            // Best-effort cleanup of abandoned staging files from prior process kills.
+            backupManager.pruneStaleBackupTemps()
+
+            val account = signedInAccount()
+                ?: throw DriveException("Not connected", needsReconnect = true)
+            val accountEmail = account.email
+                ?: throw DriveException("Google account unavailable", needsReconnect = true)
+
+            val hash = knownHash ?: backupManager.contentHash()
+            val staged = File(context.cacheDir, STAGED_UPLOAD_ZIP_NAME)
+            val existingSession = ResumableUploadSession.fromJson(
+                settingsStore.getDrivePendingSessionJson()
+            )
+            val nowMs = System.currentTimeMillis()
+            val canReuseSession = existingSession != null && existingSession.isUsableFor(
+                currentEmail = accountEmail,
+                currentHash = hash,
+                nowMs = nowMs,
+                stagedExists = staged.isFile,
+                stagedLength = if (staged.isFile) staged.length() else -1L
+            ) && md5Hex(staged).equals(existingSession.stagedMd5, ignoreCase = true)
+
+            var activeSession: ResumableUploadSession?
+            val stagedMd5: String
+            val entryCount: Int
+            val skippedAudio: Int
+            val backupFileName: String
+
+            if (canReuseSession && existingSession != null) {
+                activeSession = existingSession
+                stagedMd5 = existingSession.stagedMd5
+                entryCount = existingSession.entryCount
+                skippedAudio = existingSession.skippedAudio
+                backupFileName = existingSession.fileName
+                onStage(SyncStage.RESUMING)
+            } else {
+                // Any old session no longer matches the library or file — clear it.
+                if (existingSession != null) {
+                    settingsStore.setDrivePendingSessionJson(null)
+                }
+                activeSession = null
+                onStage(SyncStage.PREPARING)
+                onProgress(0f)
+                val exportResult = backupManager.exportBackupToFile(staged) { p ->
+                    onProgress((p * 0.25f).coerceIn(0f, 0.25f))
+                }.getOrThrow()
+                entryCount = exportResult.count
+                skippedAudio = exportResult.skippedAudio
+                if (DriveSyncPolicy.decideUpload(entryCount) ==
+                    UploadDecision.SKIP_EMPTY_OVER_EXISTING
+                ) {
+                    clearPendingUpload()
+                    return@runCatching SyncOutcome.SkippedEmpty
+                }
+                stagedMd5 = md5Hex(staged)
+                backupFileName = BACKUP_FILE_PREFIX +
+                    SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) +
+                    "-n$entryCount.zip"
+                onProgress(0.25f)
+            }
+
+            var uploadedMeta: UploadedFileMeta? = null
+            var clearOnFailure = false
+            try {
+                // Token refresh inside withApi never rebuilds the staged ZIP.
+                uploadedMeta = withApi(account) { token ->
+                    // 1. Try resuming the persisted session if we have one.
+                    var session = activeSession
+                    if (session != null) {
+                        when (val status = querySessionStatusWithRetry(token, session.sessionUri, session.totalBytes)) {
+                            is SessionStatus.Complete -> return@withApi status.meta
+                            is SessionStatus.Incomplete -> {
+                                onStage(SyncStage.RESUMING)
+                                onProgress(uploadMappedProgress(status.nextOffset, session.totalBytes))
+                                try {
+                                    return@withApi uploadFromOffset(
+                                        token = token,
+                                        session = session,
+                                        file = staged,
+                                        initialOffset = status.nextOffset,
+                                        onProgress = onProgress
                                     )
+                                } catch (_: SessionExpiredException) {
+                                    settingsStore.setDrivePendingSessionJson(null)
+                                    session = null
+                                    activeSession = null
                                 }
                             }
-                            // Rotation: keep only the newest backups, plus
-                            // one pinned safe copy (nine-fixes flaw 5) —
-                            // the oldest backup that holds entries is never
-                            // evicted, so a run of bad syncs cannot wipe
-                            // every good copy. The folder then holds at
-                            // most KEEP_BACKUPS newest + the pinned one.
-                            if (count > 0) {
-                                val all = listBackups(token, folderId)
-                                val pinnedId = selectPinnedBackupId(all)
-                                all.drop(KEEP_BACKUPS)
-                                    .filter { it.fileId != pinnedId }
-                                    .forEach { old ->
-                                        currentCoroutineContext().ensureActive()
-                                        runCatching { deleteFile(token, old.fileId) }
-                                    }
+                            SessionStatus.Expired -> {
+                                settingsStore.setDrivePendingSessionJson(null)
+                                session = null
+                                activeSession = null
                             }
-                            settingsStore.recordDriveSync(System.currentTimeMillis(), hash)
-                            SyncOutcome.Uploaded(count, exportResult.skippedAudio)
-                        } catch (e: CancellationException) {
-                        // The cancel raced a completed upload: remove the orphan so
-                        // Drive keeps only acknowledged syncs, and don't record a
-                        // sync the user stopped. Best-effort and non-cancellable;
-                        // the cancellation itself surfaces unchanged.
-                        uploadedId?.let { id ->
-                            runCatching {
-                                withContext(NonCancellable) { deleteFile(token, id) }
-                            }
-                        }
-                        throw e
                         }
                     }
-                } finally {
-                    staged.delete()
+
+                    // 2. Start a fresh resumable upload session using the cached folderId when available.
+                    onStage(SyncStage.UPLOADING)
+                    val sessionUri = createResumableSessionWithCachedFolder(
+                        token = token,
+                        accountEmail = accountEmail,
+                        file = staged,
+                        fileName = backupFileName
+                    )
+                    val freshSession = ResumableUploadSession(
+                        sessionUri = sessionUri,
+                        fileName = backupFileName,
+                        contentHash = hash,
+                        entryCount = entryCount,
+                        skippedAudio = skippedAudio,
+                        totalBytes = staged.length(),
+                        stagedFileName = staged.name,
+                        stagedMd5 = stagedMd5,
+                        accountEmail = accountEmail,
+                        createdAtMs = System.currentTimeMillis()
+                    )
+                    settingsStore.setDrivePendingSessionJson(freshSession.toJson())
+                    activeSession = freshSession
+
+                    uploadFromOffset(
+                        token = token,
+                        session = freshSession,
+                        file = staged,
+                        initialOffset = 0L,
+                        onProgress = onProgress
+                    )
                 }
+
+                // 3. Verify integrity using inline md5Checksum first (fallback GET only if absent).
+                onStage(SyncStage.VERIFYING)
+                onProgress(0.95f)
+                val meta = uploadedMeta
+                withApi(account) { token ->
+                    val remoteMd5 = meta.md5Checksum
+                        ?: runCatching { remoteMd5(token, meta.id) }.getOrNull()
+                    if (remoteMd5 != null && !remoteMd5.equals(stagedMd5, ignoreCase = true)) {
+                        clearOnFailure = true
+                        runCatching { deleteFile(token, meta.id) }
+                        throw DriveException(
+                            "Upload verification failed — please sync again",
+                            isRetryable = false,
+                            resId = R.string.status_drive_error_verify
+                        )
+                    }
+
+                    // 4. Rotation: keep newest KEEP_BACKUPS + oldest non-empty pinned backup.
+                    if (entryCount > 0) {
+                        val folderId = resolveCachedOrFindFolder(token, accountEmail)
+                        val all = listBackups(token, folderId)
+                        val pinnedId = selectPinnedBackupId(all)
+                        all.drop(KEEP_BACKUPS)
+                            .filter { it.fileId != pinnedId }
+                            .forEach { old ->
+                                currentCoroutineContext().ensureActive()
+                                runCatching { deleteFile(token, old.fileId) }
+                            }
+                    }
+                }
+
+                settingsStore.recordDriveSync(System.currentTimeMillis(), hash)
+                clearPendingUpload()
+                onProgress(1f)
+                SyncOutcome.Uploaded(entryCount, skippedAudio)
+            } catch (e: CancellationException) {
+                val userCancelled = runCatching {
+                    withContext(NonCancellable) { isUserCancel() }
+                }.getOrDefault(false)
+                if (userCancelled) {
+                    // Explicit user cancel: discard session, staged ZIP, and orphan upload.
+                    uploadedMeta?.let { meta ->
+                        runCatching {
+                            withContext(NonCancellable) {
+                                val token = accessToken(account)
+                                deleteFile(token, meta.id)
+                            }
+                        }
+                    }
+                    withContext(NonCancellable) { clearPendingUpload() }
+                }
+                // OS worker preemption: keep session + staged ZIP so retry resumes.
+                throw e
+            } catch (e: Throwable) {
+                if (clearOnFailure) {
+                    runCatching { clearPendingUpload() }
+                }
+                throw e
             }
         }
     }
@@ -261,7 +423,9 @@ class DriveSyncManager @Inject constructor(
      */
     suspend fun remoteBackups(): Result<List<DriveBackupInfo>> = withContext(Dispatchers.IO) {
         runCatching {
-            withApi { token ->
+            val account = signedInAccount()
+                ?: throw DriveException("Not connected", needsReconnect = true)
+            withApi(account) { token ->
                 val folderId = findFolder(token)
                 if (folderId == null) emptyList() else listBackups(token, folderId)
             }
@@ -272,7 +436,9 @@ class DriveSyncManager @Inject constructor(
     suspend fun downloadLatest(onProgress: (Float) -> Unit): Result<File> =
         withContext(Dispatchers.IO) {
             runCatching {
-                withApi { token ->
+                val account = signedInAccount()
+                    ?: throw DriveException("Not connected", needsReconnect = true)
+                withApi(account) { token ->
                     val folderId = findFolder(token)
                         ?: throw DriveException("No backup found in Drive", noBackup = true)
                     val newest = listBackups(token, folderId).firstOrNull()
@@ -288,7 +454,9 @@ class DriveSyncManager @Inject constructor(
     suspend fun downloadBackup(fileId: String, onProgress: (Float) -> Unit): Result<File> =
         withContext(Dispatchers.IO) {
             runCatching {
-                withApi { token ->
+                val account = signedInAccount()
+                    ?: throw DriveException("Not connected", needsReconnect = true)
+                withApi(account) { token ->
                     val target = File(context.cacheDir, RESTORE_ZIP_NAME)
                     downloadFile(token, fileId, target, onProgress)
                     target
@@ -298,15 +466,14 @@ class DriveSyncManager @Inject constructor(
 
     /**
      * Nine-fixes (flaw 9): the first [maxTitles] entry titles of one Drive
-     * backup, for the restore chooser preview. The file is downloaded to
-     * a throwaway cache file, peeked via the manifest, and deleted — the
-     * real restore download (to drive-restore.zip) still happens only
-     * when the user picks that backup.
+     * backup, for the restore chooser preview.
      */
     suspend fun peekBackupTitles(fileId: String, maxTitles: Int = 3): Result<List<String>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                withApi { token ->
+                val account = signedInAccount()
+                    ?: throw DriveException("Not connected", needsReconnect = true)
+                withApi(account) { token ->
                     val temp = File(context.cacheDir, "drive-peek-$fileId.zip")
                     try {
                         downloadFile(token, fileId, temp) {}
@@ -331,6 +498,7 @@ class DriveSyncManager @Inject constructor(
             } catch (e: IOException) {
                 throw DriveException(
                     e.message ?: "Network error",
+                    isRetryable = true,
                     resId = R.string.status_drive_error_network
                 )
             } catch (e: Exception) {
@@ -345,16 +513,23 @@ class DriveSyncManager @Inject constructor(
      * fresh token (the cached one may have been revoked or expired); a
      * second 401 means the connection itself is broken.
      */
-    private suspend fun <T> withApi(block: suspend (String) -> T): T {
-        val account = signedInAccount()
-            ?: throw DriveException("Not connected", needsReconnect = true)
+    private suspend fun <T> withApi(account: GoogleSignInAccount, block: suspend (String) -> T): T {
         var token = accessToken(account)
         try {
             return block(token)
         } catch (e: DriveHttpException) {
             if (e.code != 401) throw DriveException(
                 e.message ?: "Drive error ${e.code}",
-                resId = R.string.status_drive_error_generic
+                isRetryable = e.isRetryable,
+                resId = if (e.isRetryable) R.string.status_drive_error_network
+                else R.string.status_drive_error_generic
+            )
+        } catch (e: IOException) {
+            if (e is DriveException || e is CancellationException) throw e
+            throw DriveException(
+                e.message ?: "Network error",
+                isRetryable = true,
+                resId = R.string.status_drive_error_network
             )
         }
         runCatching { GoogleAuthUtil.invalidateToken(context, token) }
@@ -367,7 +542,16 @@ class DriveSyncManager @Inject constructor(
             }
             throw DriveException(
                 e.message ?: "Drive error ${e.code}",
-                resId = R.string.status_drive_error_generic
+                isRetryable = e.isRetryable,
+                resId = if (e.isRetryable) R.string.status_drive_error_network
+                else R.string.status_drive_error_generic
+            )
+        } catch (e: IOException) {
+            if (e is DriveException || e is CancellationException) throw e
+            throw DriveException(
+                e.message ?: "Network error",
+                isRetryable = true,
+                resId = R.string.status_drive_error_network
             )
         }
     }
@@ -378,8 +562,9 @@ class DriveSyncManager @Inject constructor(
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.connectTimeout = 30_000
-        conn.readTimeout = 60_000
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = READ_TIMEOUT_MS
+        conn.useCaches = false
         return conn
     }
 
@@ -399,6 +584,31 @@ class DriveSyncManager @Inject constructor(
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
+    /**
+     * Drains and closes the response stream so Android's HttpURLConnection can
+     * return the underlying TCP/TLS socket to its keep-alive pool.
+     */
+    private fun drainAndClose(conn: HttpURLConnection) {
+        val stream = runCatching {
+            if (conn.responseCode in 200..399) conn.inputStream else conn.errorStream
+        }.getOrNull() ?: return
+        runCatching {
+            stream.use { input ->
+                val discard = ByteArray(4 * 1024)
+                while (input.read(discard) >= 0) {
+                    // Drain so keep-alive socket stays reusable.
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveCachedOrFindFolder(token: String, accountEmail: String): String {
+        settingsStore.driveFolderIdFor(accountEmail)?.let { return it }
+        val folderId = ensureFolder(token)
+        settingsStore.setDriveFolderId(accountEmail, folderId)
+        return folderId
+    }
+
     private fun findFolder(token: String): String? {
         val query = URLEncoder.encode(
             "name = '$FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false", "UTF-8"
@@ -409,11 +619,16 @@ class DriveSyncManager @Inject constructor(
     }
 
     private fun createFolder(token: String): String {
+        val bodyBytes = JSONObject()
+            .put("name", FOLDER_NAME)
+            .put("mimeType", FOLDER_MIME)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
         val conn = openConnection(FILES_URL, token, "POST")
         conn.doOutput = true
+        conn.setFixedLengthStreamingMode(bodyBytes.size)
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        val meta = JSONObject().put("name", FOLDER_NAME).put("mimeType", FOLDER_MIME)
-        conn.outputStream.use { it.write(meta.toString().toByteArray(Charsets.UTF_8)) }
+        conn.outputStream.use { it.write(bodyBytes) }
         return JSONObject(checkedBody(conn)).getString("id")
     }
 
@@ -457,127 +672,309 @@ class DriveSyncManager @Inject constructor(
     }
 
     /**
-     * Runs a blocking [HttpURLConnection] exchange (socket writes/reads) on a
-     * short-lived daemon worker thread, so coroutine cancellation tears the
-     * socket down promptly: [invokeOnCancellation] calls
-     * [HttpURLConnection.disconnect], the blocked worker wakes with an
-     * [IOException], and the cancellation — not the socket error — is what the
-     * caller sees. [HttpURLConnection] otherwise ignores coroutine
-     * cancellation and thread interrupts, so a Cancel tap mid-transfer would
-     * have no effect without this.
+     * Runs a blocking [HttpURLConnection] exchange on the shared daemon pool,
+     * tearing down the socket immediately on coroutine cancellation so Cancel
+     * stops mid-transfer instead of hanging until timeout.
      */
     private suspend fun <T> cancellableExchange(
         conn: HttpURLConnection,
         block: (HttpURLConnection) -> T
     ): T = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { conn.disconnect() }
-        thread(name = "drive-http", isDaemon = true) {
+        val future = httpExecutor.submit {
             try {
                 cont.resumeWith(Result.success(block(conn)))
             } catch (t: Throwable) {
-                // If the continuation was already cancelled, invokeOnCancellation
-                // tore the socket down; the worker's socket error must not mask
-                // the CancellationException the caller is about to receive
-                // (resume/resumeWithException on a cancelled continuation drop
-                // the result instead of delivering it).
                 cont.resumeWith(Result.failure(t))
+            }
+        }
+        cont.invokeOnCancellation {
+            runCatching { conn.disconnect() }
+            future.cancel(true)
+        }
+    }
+
+    private suspend fun createResumableSessionWithCachedFolder(
+        token: String,
+        accountEmail: String,
+        file: File,
+        fileName: String
+    ): String {
+        val cachedId = settingsStore.driveFolderIdFor(accountEmail)
+        val folderId = cachedId ?: ensureFolder(token).also {
+            settingsStore.setDriveFolderId(accountEmail, it)
+        }
+        return try {
+            createResumableSession(token, folderId, file, fileName)
+        } catch (e: DriveHttpException) {
+            // If the user deleted the Drive folder since we cached it, clear cache and re-create once.
+            if (cachedId != null && e.code == 404) {
+                settingsStore.clearDriveFolderId()
+                val freshId = ensureFolder(token)
+                settingsStore.setDriveFolderId(accountEmail, freshId)
+                createResumableSession(token, freshId, file, fileName)
+            } else {
+                throw e
             }
         }
     }
 
-    /**
-     * Resumable upload in 1 MiB chunks: a dropped connection loses at most
-     * one chunk, and the server-acknowledged Range header re-syncs the
-     * offset if a chunk was only partly received.
-     */
-    private suspend fun uploadBackup(
+    private suspend fun createResumableSession(
         token: String,
         folderId: String,
         file: File,
-        fileName: String,
-        onProgress: (Float) -> Unit
+        fileName: String
     ): String {
-        val init = openConnection("$UPLOAD_URL?uploadType=resumable", token, "POST")
+        val metaBytes = JSONObject()
+            .put("name", fileName)
+            .put("parents", JSONArray().put(folderId))
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        // Request id + md5Checksum on completion to skip the separate remoteMd5 GET.
+        val init = openConnection("$UPLOAD_URL?uploadType=resumable&fields=id,md5Checksum", token, "POST")
         init.doOutput = true
+        init.setFixedLengthStreamingMode(metaBytes.size)
         init.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         init.setRequestProperty("X-Upload-Content-Type", "application/zip")
         init.setRequestProperty("X-Upload-Content-Length", file.length().toString())
-        val meta = JSONObject()
-            .put("name", fileName)
-            .put("parents", JSONArray().put(folderId))
-        val initCode = cancellableExchange(init) { c ->
-            c.outputStream.use { it.write(meta.toString().toByteArray(Charsets.UTF_8)) }
-            c.responseCode
+        val (initCode, sessionUri, errMsg) = cancellableExchange(init) { c ->
+            c.outputStream.use { it.write(metaBytes) }
+            val code = c.responseCode
+            val uri = c.getHeaderField("Location")
+            val msg = if (code !in 200..299) errorMessage(c) else ""
+            drainAndClose(c)
+            Triple(code, uri, msg)
         }
         currentCoroutineContext().ensureActive()
-        if (initCode !in 200..299) throw DriveHttpException(initCode, errorMessage(init))
-        val sessionUri = init.getHeaderField("Location")
-            ?: throw DriveException(
-                "Drive did not start the upload",
-                resId = R.string.status_drive_error_upload
-            )
+        if (initCode !in 200..299) throw DriveHttpException(initCode, errMsg)
+        return sessionUri ?: throw DriveException(
+            "Drive did not start the upload",
+            isRetryable = true,
+            resId = R.string.status_drive_error_upload
+        )
+    }
 
-        val total = file.length()
-        var offset = 0L
-        RandomAccessFile(file, "r").use { raf ->
-            val buffer = ByteArray(CHUNK_SIZE)
-            while (offset < total) {
-                // Audit TOP 4: cooperative cancellation — a cancelled sync
-                // stops between chunks instead of finishing the upload.
-                currentCoroutineContext().ensureActive()
-                raf.seek(offset)
-                val want = minOf(CHUNK_SIZE.toLong(), total - offset).toInt()
-                var read = 0
-                while (read < want) {
-                    val n = raf.read(buffer, read, want - read)
-                    if (n < 0) break
-                    read += n
-                }
-                if (read == 0) throw DriveException(
-                    "Could not read the backup file",
-                    resId = R.string.status_drive_error_upload
-                )
-                val conn = openConnection(sessionUri, token, "PUT")
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Length", read.toString())
-                conn.setRequestProperty(
-                    "Content-Range", "bytes $offset-${offset + read - 1}/$total"
-                )
-                val code = cancellableExchange(conn) { c ->
-                    c.outputStream.use { it.write(buffer, 0, read) }
-                    c.responseCode
-                }
-                currentCoroutineContext().ensureActive()
-                when (code) {
-                    200, 201 -> {
-                        onProgress(1f)
-                        return JSONObject(checkedBody(conn)).getString("id")
-                    }
-                    308 -> {
-                        val acked = conn.getHeaderField("Range")
-                            ?.substringAfterLast('-')?.toLongOrNull()?.plus(1)
-                        offset = acked ?: (offset + read)
-                        onProgress(if (total > 0) offset.toFloat() / total else 0f)
-                    }
-                    else -> throw DriveHttpException(code, errorMessage(conn))
+    private suspend fun querySessionStatusWithRetry(
+        token: String,
+        sessionUri: String,
+        total: Long
+    ): SessionStatus {
+        var lastError: IOException? = null
+        for (attempt in 0..MAX_CHUNK_RETRIES) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return querySessionStatus(token, sessionUri, total)
+            } catch (e: IOException) {
+                if (e is DriveHttpException || e is CancellationException) throw e
+                lastError = e
+                if (attempt < MAX_CHUNK_RETRIES) {
+                    delay(RETRY_BACKOFFS_MS.getOrElse(attempt) { 4_000L })
                 }
             }
         }
-        // All bytes sent but no completion response seen: ask the session.
+        throw lastError ?: IOException("Could not check upload session status")
+    }
+
+    private suspend fun querySessionStatus(
+        token: String,
+        sessionUri: String,
+        total: Long
+    ): SessionStatus {
         val status = openConnection(sessionUri, token, "PUT")
         status.doOutput = true
-        status.setRequestProperty("Content-Length", "0")
+        status.setFixedLengthStreamingMode(0)
         status.setRequestProperty("Content-Range", "bytes */$total")
-        val statusCode = cancellableExchange(status) { c -> c.responseCode }
-        currentCoroutineContext().ensureActive()
-        if (statusCode == 200 || statusCode == 201) {
-            onProgress(1f)
-            return JSONObject(checkedBody(status)).getString("id")
+        val result = cancellableExchange(status) { c ->
+            val code = c.responseCode
+            when (code) {
+                200, 201 -> {
+                    val body = c.inputStream.bufferedReader().use { it.readText() }
+                    SessionStatus.Complete(parseUploadedMeta(body))
+                }
+                308 -> {
+                    val nextOffset = ResumableUploadSession.parseRangeNextOffset(
+                        c.getHeaderField("Range")
+                    ) ?: 0L
+                    drainAndClose(c)
+                    SessionStatus.Incomplete(nextOffset.coerceIn(0L, total))
+                }
+                404, 410 -> {
+                    drainAndClose(c)
+                    SessionStatus.Expired
+                }
+                else -> {
+                    val msg = errorMessage(c)
+                    drainAndClose(c)
+                    throw DriveHttpException(code, msg)
+                }
+            }
         }
-        throw DriveException(
-            "Upload did not complete",
-            resId = R.string.status_drive_error_upload
+        currentCoroutineContext().ensureActive()
+        return result
+    }
+
+    private suspend fun uploadFromOffset(
+        token: String,
+        session: ResumableUploadSession,
+        file: File,
+        initialOffset: Long,
+        onProgress: (Float) -> Unit
+    ): UploadedFileMeta {
+        val total = file.length()
+        var offset = initialOffset.coerceIn(0L, total)
+        var lastReportedProgress = uploadMappedProgress(offset, total)
+        var lastReportedTimeMs = 0L
+        var consecutiveRetries = 0
+
+        RandomAccessFile(file, "r").use { raf ->
+            val streamBuffer = ByteArray(BUFFER_SIZE)
+            while (offset < total) {
+                currentCoroutineContext().ensureActive()
+                val want = minOf(CHUNK_SIZE.toLong(), total - offset).toInt()
+                val conn = openConnection(session.sessionUri, token, "PUT")
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(want)
+                conn.setRequestProperty(
+                    "Content-Range", "bytes $offset-${offset + want - 1}/$total"
+                )
+                try {
+                    val chunkResult = cancellableExchange(conn) { c ->
+                        raf.seek(offset)
+                        var sent = 0
+                        c.outputStream.use { out ->
+                            while (sent < want) {
+                                val toRead = minOf(streamBuffer.size, want - sent)
+                                val n = raf.read(streamBuffer, 0, toRead)
+                                if (n < 0) {
+                                    throw DriveException(
+                                        "Could not read the backup file",
+                                        isRetryable = false,
+                                        resId = R.string.status_drive_error_upload
+                                    )
+                                }
+                                out.write(streamBuffer, 0, n)
+                                sent += n
+                                val now = System.currentTimeMillis()
+                                val mapped = uploadMappedProgress(offset + sent, total)
+                                if (mapped - lastReportedProgress >= 0.01f || now - lastReportedTimeMs >= 120L) {
+                                    lastReportedProgress = mapped
+                                    lastReportedTimeMs = now
+                                    onProgress(mapped)
+                                }
+                            }
+                        }
+                        val code = c.responseCode
+                        when (code) {
+                            200, 201 -> {
+                                val body = c.inputStream.bufferedReader().use { it.readText() }
+                                SessionStatus.Complete(parseUploadedMeta(body))
+                            }
+                            308 -> {
+                                val nextOffset = ResumableUploadSession.parseRangeNextOffset(
+                                    c.getHeaderField("Range")
+                                ) ?: (offset + sent)
+                                drainAndClose(c)
+                                SessionStatus.Incomplete(nextOffset.coerceIn(0L, total))
+                            }
+                            404, 410 -> {
+                                drainAndClose(c)
+                                SessionStatus.Expired
+                            }
+                            else -> {
+                                val msg = errorMessage(c)
+                                drainAndClose(c)
+                                throw DriveHttpException(code, msg)
+                            }
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    when (chunkResult) {
+                        is SessionStatus.Complete -> {
+                            onProgress(0.95f)
+                            return chunkResult.meta
+                        }
+                        is SessionStatus.Incomplete -> {
+                            consecutiveRetries = 0
+                            offset = chunkResult.nextOffset
+                            lastReportedProgress = uploadMappedProgress(offset, total)
+                            onProgress(lastReportedProgress)
+                        }
+                        SessionStatus.Expired -> throw SessionExpiredException()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SessionExpiredException) {
+                    throw e
+                } catch (e: DriveException) {
+                    throw e
+                } catch (e: DriveHttpException) {
+                    if (e.isRetryable && consecutiveRetries < MAX_CHUNK_RETRIES) {
+                        delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
+                        consecutiveRetries++
+                        when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
+                            is SessionStatus.Complete -> {
+                                onProgress(0.95f)
+                                return status.meta
+                            }
+                            is SessionStatus.Incomplete -> {
+                                offset = status.nextOffset
+                                lastReportedProgress = uploadMappedProgress(offset, total)
+                                onProgress(lastReportedProgress)
+                            }
+                            SessionStatus.Expired -> throw SessionExpiredException()
+                        }
+                    } else {
+                        throw e
+                    }
+                } catch (e: IOException) {
+                    if (consecutiveRetries < MAX_CHUNK_RETRIES) {
+                        delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
+                        consecutiveRetries++
+                        when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
+                            is SessionStatus.Complete -> {
+                                onProgress(0.95f)
+                                return status.meta
+                            }
+                            is SessionStatus.Incomplete -> {
+                                offset = status.nextOffset
+                                lastReportedProgress = uploadMappedProgress(offset, total)
+                                onProgress(lastReportedProgress)
+                            }
+                            SessionStatus.Expired -> throw SessionExpiredException()
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+            }
+        }
+
+        // All bytes sent without a completion response yet: ask the session.
+        return when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
+            is SessionStatus.Complete -> {
+                onProgress(0.95f)
+                status.meta
+            }
+            SessionStatus.Expired -> throw SessionExpiredException()
+            is SessionStatus.Incomplete -> throw DriveException(
+                "Upload did not complete",
+                isRetryable = true,
+                resId = R.string.status_drive_error_upload
+            )
+        }
+    }
+
+    private fun parseUploadedMeta(body: String): UploadedFileMeta {
+        val obj = JSONObject(body)
+        return UploadedFileMeta(
+            id = obj.getString("id"),
+            md5Checksum = obj.optString("md5Checksum").takeIf { it.isNotBlank() }
         )
+    }
+
+    private fun uploadMappedProgress(uploadedBytes: Long, totalBytes: Long): Float {
+        if (totalBytes <= 0L) return 0.25f
+        val fraction = (uploadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        return 0.25f + fraction * 0.70f
     }
 
     private suspend fun downloadFile(
@@ -588,7 +985,11 @@ class DriveSyncManager @Inject constructor(
     ) {
         val conn = openConnection("$FILES_URL/$fileId?alt=media", token, "GET")
         val code = cancellableExchange(conn) { c -> c.responseCode }
-        if (code !in 200..299) throw DriveHttpException(code, errorMessage(conn))
+        if (code !in 200..299) {
+            val msg = errorMessage(conn)
+            drainAndClose(conn)
+            throw DriveHttpException(code, msg)
+        }
         val total = conn.contentLengthLong
         try {
             FileOutputStream(target).use { output ->
@@ -608,19 +1009,9 @@ class DriveSyncManager @Inject constructor(
                 output.fd.sync()
             }
         } catch (t: Throwable) {
-            // Audit fix M4: don't leave a half-downloaded restore file
-            // behind on ANY failure — the old code only cleaned up on
-            // cancellation, so a mid-download network error stranded the
-            // partial drive-restore.zip in cache. The error still
-            // propagates, so cancellation semantics are unchanged.
             runCatching { target.delete() }
             throw t
         }
-        // Nine-fixes (flaw 7): verify the downloaded bytes match Drive's
-        // MD5, like the upload path does. A mismatch deletes the bad copy
-        // and fails with a clear error, so a corrupt download never
-        // reaches the import as a generic failure. When Drive reports no
-        // MD5 the check is skipped (fail-open, as on upload).
         val remoteMd5 = runCatching { remoteMd5(token, fileId) }.getOrNull()
         if (remoteMd5 != null && !remoteMd5.equals(md5Hex(target), ignoreCase = true)) {
             runCatching { target.delete() }
@@ -639,11 +1030,12 @@ class DriveSyncManager @Inject constructor(
             .takeIf { it.isNotBlank() }
     }
 
-    private fun md5Hex(file: File): String {
+    private suspend fun md5Hex(file: File): String {
         val digest = MessageDigest.getInstance("MD5")
         FileInputStream(file).use { input ->
             val buffer = ByteArray(BUFFER_SIZE)
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buffer)
                 if (n < 0) break
                 digest.update(buffer, 0, n)
@@ -657,6 +1049,8 @@ class DriveSyncManager @Inject constructor(
     private fun deleteFile(token: String, fileId: String) {
         val conn = openConnection("$FILES_URL/$fileId", token, "DELETE")
         val code = conn.responseCode
-        if (code !in 200..299 && code != 404) throw DriveHttpException(code, errorMessage(conn))
+        val msg = if (code !in 200..299 && code != 404) errorMessage(conn) else ""
+        drainAndClose(conn)
+        if (code !in 200..299 && code != 404) throw DriveHttpException(code, msg)
     }
 }

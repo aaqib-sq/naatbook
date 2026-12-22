@@ -14,6 +14,7 @@ import com.aistudio.mynaatnotebook.data.NaatViewModelDefaults
 import com.aistudio.mynaatnotebook.data.PendingFontImport
 import com.aistudio.mynaatnotebook.data.LocaleHelper
 import com.aistudio.mynaatnotebook.data.SettingsStore
+import com.aistudio.mynaatnotebook.ui.theme.FontCategory
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
@@ -67,6 +68,10 @@ class SettingsViewModel @Inject constructor(
     /** Loaded families for imported fonts, by id; rebuilt on registry change. */
     val customFamilies: StateFlow<Map<String, FontFamily>> = _customFamilies.asStateFlow()
 
+    private val _customFontCategories = MutableStateFlow<Map<String, Set<FontCategory>>>(emptyMap())
+    /** Auto-detected script categories for imported fonts, by id. */
+    val customFontCategories: StateFlow<Map<String, Set<FontCategory>>> = _customFontCategories.asStateFlow()
+
     private val _pendingFontImport = MutableStateFlow<PendingFontImport?>(null)
     /** A validated font file awaiting its name-and-save step, if any. */
     val pendingFontImport: StateFlow<PendingFontImport?> = _pendingFontImport.asStateFlow()
@@ -107,15 +112,20 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             customFontStore.fonts.collect { fonts ->
                 _customFonts.value = fonts
-                // Audit 05 H1: family building touches the disk (typeface
-                // parsing) — keep it off the main thread.
-                _customFamilies.value = kotlinx.coroutines.withContext(
+                // Audit 05 H1: family parsing + glyph detection touch disk — keep off main.
+                val (families, categories) = kotlinx.coroutines.withContext(
                     kotlinx.coroutines.Dispatchers.Default
                 ) {
-                    fonts.mapNotNull { font ->
-                        customFontStore.familyFor(font)?.let { font.id to it }
-                    }.toMap()
+                    val famMap = mutableMapOf<String, FontFamily>()
+                    val catMap = mutableMapOf<String, Set<FontCategory>>()
+                    fonts.forEach { font ->
+                        customFontStore.familyFor(font)?.let { famMap[font.id] = it }
+                        catMap[font.id] = customFontStore.categoriesFor(font)
+                    }
+                    famMap.toMap() to catMap.toMap()
                 }
+                _customFamilies.value = families
+                _customFontCategories.value = categories
             }
         }
         viewModelScope.launch {

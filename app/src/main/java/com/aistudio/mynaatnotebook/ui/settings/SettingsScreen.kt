@@ -113,6 +113,7 @@ fun SettingsScreen(
     val titleFont by settingsViewModel.titleFont.collectAsStateWithLifecycle()
     val customFonts by settingsViewModel.customFonts.collectAsStateWithLifecycle()
     val customFamilies by settingsViewModel.customFamilies.collectAsStateWithLifecycle()
+    val customFontCategories by settingsViewModel.customFontCategories.collectAsStateWithLifecycle()
     val pendingFontImport by settingsViewModel.pendingFontImport.collectAsStateWithLifecycle()
     val fontError by settingsViewModel.fontError.collectAsStateWithLifecycle()
     val backupProgress by backupViewModel.progress.collectAsStateWithLifecycle()
@@ -128,6 +129,7 @@ fun SettingsScreen(
     val driveSyncing by driveViewModel.isSyncing.collectAsStateWithLifecycle()
     val driveProgress by driveViewModel.progress.collectAsStateWithLifecycle()
     val driveOperation by driveViewModel.operation.collectAsStateWithLifecycle()
+    val driveWaitingNetwork by driveViewModel.syncWaitingNetwork.collectAsStateWithLifecycle()
     val drivePendingRestoreUri by driveViewModel.pendingRestoreUri.collectAsStateWithLifecycle()
     val driveConsentIntent by driveViewModel.consentIntent.collectAsStateWithLifecycle()
     val driveStaleReminder by driveViewModel.staleReminder.collectAsStateWithLifecycle()
@@ -257,6 +259,7 @@ fun SettingsScreen(
             currentChoice = if (isReader) readerFont else titleFont,
             customFonts = customFonts,
             customFamilies = customFamilies,
+            customFontCategories = customFontCategories,
             onPick = { choice ->
                 if (isReader) settingsViewModel.setReaderFont(choice)
                 else settingsViewModel.setTitleFont(choice)
@@ -1573,13 +1576,23 @@ fun SettingsScreen(
         driveProgress?.let { progress ->
             Spacer(modifier = Modifier.height(12.dp))
             Column(modifier = Modifier.fillMaxWidth()) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .testTag("drive_progress_bar"),
-                )
+                val waiting = driveOperation == DriveViewModel.DriveOp.SYNC && driveWaitingNetwork
+                if (waiting) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .testTag("drive_progress_bar"),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .testTag("drive_progress_bar"),
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1587,12 +1600,13 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(
-                            if (driveOperation == DriveViewModel.DriveOp.DOWNLOAD)
-                                R.string.settings_progress_downloading
-                            else
-                                R.string.settings_progress_syncing
-                        ) + " — ${(progress * 100).toInt()}%",
+                        text = when {
+                            waiting -> stringResource(R.string.status_drive_sync_waiting_network)
+                            driveOperation == DriveViewModel.DriveOp.DOWNLOAD ->
+                                stringResource(R.string.settings_progress_downloading) + " — ${(progress * 100).toInt()}%"
+                            else ->
+                                stringResource(R.string.settings_progress_syncing) + " — ${(progress * 100).toInt()}%"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1819,7 +1833,10 @@ private fun FontNameDialog(
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "مدینہ کا سفر",
+                    text = com.aistudio.mynaatnotebook.ui.theme.FontScriptDetector.sampleText(
+                        selectedCategory = com.aistudio.mynaatnotebook.ui.theme.FontCategory.ALL,
+                        detectedCategories = pending.detectedCategories
+                    ),
                     fontFamily = pending.family,
                     fontSize = 26.sp,
                     textAlign = TextAlign.Center,

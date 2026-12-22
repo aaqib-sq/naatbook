@@ -399,6 +399,7 @@ private fun EntryFontRowView(
     val globalTitleFont by settingsViewModel.titleFont.collectAsStateWithLifecycle()
     val customFonts by settingsViewModel.customFonts.collectAsStateWithLifecycle()
     val customFamilies by settingsViewModel.customFamilies.collectAsStateWithLifecycle()
+    val customFontCategories by settingsViewModel.customFontCategories.collectAsStateWithLifecycle()
     var showPicker by remember { mutableStateOf(false) }
 
     val isLyrics = row == EntryFontRow.LYRICS
@@ -467,6 +468,7 @@ private fun EntryFontRowView(
             currentChoice = override ?: FONT_FOLLOW_SETTINGS,
             customFonts = customFonts,
             customFamilies = customFamilies,
+            customFontCategories = customFontCategories,
             onPick = { choice ->
                 val chosen = if (choice == FONT_FOLLOW_SETTINGS) null else choice
                 viewModel.updateDraft {

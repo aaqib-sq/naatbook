@@ -61,6 +61,13 @@
     <string name="settings_font_imported_count">درآمد شدہ فونٹس · %1$d</string>
     <string name="settings_font_search_hint">فونٹ تلاش کریں</string>
     <string name="settings_font_search_none">آپ کی تلاش سے کوئی فونٹ نہیں ملا</string>
+    <string name="settings_font_category_all">سب</string>
+    <string name="settings_font_category_arabic">عربی</string>
+    <string name="settings_font_category_urdu">اردو</string>
+    <string name="settings_font_category_hindi">ہندی</string>
+    <string name="settings_font_category_english">انگریزی</string>
+    <string name="settings_font_category_empty">ابھی کوئی %1$s فونٹ نہیں ہے۔ شامل کرنے کے لیے اوپر «+ فونٹ درآمد کریں» دبائیں۔</string>
+    <string name="settings_font_category_empty_no_import">ابھی کوئی %1$s فونٹ نہیں ہے۔</string>
     <string name="settings_font_delete_cd">فونٹ %1$s حذف کریں</string>
     <string name="settings_font_delete_title">یہ فونٹ حذف کریں؟</string>
     <string name="settings_font_delete_message">“%1$s” ایپ سے ہٹا دیا جائے گا۔</string>
@@ -393,6 +400,16 @@
     <string name="status_drive_consent_needed">جاری رکھنے کے لیے گوگل کو آپ کی اجازت چاہیے</string>
     <string name="status_drive_restore_available">اکاؤنٹ جڑ گیا۔ ڈرائیو میں پہلے سے ایک بیک اپ موجود ہے، مگر اس فون کی لائبریری ابھی بیک اپ نہیں ہوئی — ڈرائیو والا بیک اپ یہاں لانے کے لیے «ڈرائیو سے واپس لائیں»، اور اس فون کی لائبریری محفوظ کرنے کے لیے «ابھی بھیجیں» استعمال کریں</string>
     <string name="status_drive_empty_skipped">لائبریری خالی ہے — کوئی بیک اپ نہیں بھیجا گیا</string>
+    <string name="drive_sync_channel_name">گوگل ڈرائیو بیک اپ</string>
+    <string name="drive_sync_channel_desc">گوگل ڈرائیو پر بیک اپ بھیجنے کی پیشرفت</string>
+    <string name="drive_sync_notif_title">گوگل ڈرائیو سے سنک ہو رہا ہے</string>
+    <string name="drive_sync_notif_preparing">بیک اپ تیار ہو رہا ہے…</string>
+    <string name="drive_sync_notif_uploading">بیک اپ اپ لوڈ ہو رہا ہے — %1$d%%</string>
+    <string name="drive_sync_notif_verifying">مکمل کیا جا رہا ہے…</string>
+    <string name="drive_sync_notif_resuming">اپ لوڈ دوبارہ شروع ہو رہا ہے — %1$d%%</string>
+    <string name="status_drive_sync_queued">سنک شروع کر دیا گیا — پس منظر میں بھی مکمل ہوگا</string>
+    <string name="status_drive_sync_waiting_network">ڈرائیو سنک مکمل کرنے کے لیے انٹرنیٹ کا انتظار ہے</string>
+    <string name="status_drive_sync_retrying">کنکشن ٹوٹ گیا — ڈرائیو سنک خود بخود وہیں سے آگے بڑھے گا</string>
     <!-- UX batch 1 (2026-10-20): restore choice, safety copy, human errors -->
     <string name="drive_restore_choose_title">بحالی کے لیے بیک اپ منتخب کریں</string>
     <string name="drive_restore_date_unknown">تاریخ معلوم نہیں</string>
