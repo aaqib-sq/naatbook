@@ -695,6 +695,7 @@ private fun ReaderTopBar(
                                 onFontSizeChange((raw * 2f).roundToInt() / 2f)
                             },
                             stepCount = 48,
+                            thumbOnlyDrag = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -726,6 +727,7 @@ private fun ReaderTopBar(
                                     onScrollSpeedChange(((1f + f * 1f) * 2f).roundToInt() / 2f)
                                 },
                                 stepCount = 2,
+                                thumbOnlyDrag = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             // Audit 03 L13: the slider had no readout —
@@ -852,9 +854,15 @@ private fun ReaderTopBar(
  * only — no translucency, no sheen (glass stays on the search bar).
  * Shared by the reader audio seek, the reader text-size / auto-scroll
  * sliders and the settings font-size slider, so all four answer a
- * touch the same way. Touch height stays a full 48dp; dragging
- * anywhere on the track jumps there and drags relative, and the
+ * touch the same way. Touch height stays a full 48dp and the
  * fraction callback fires live exactly as before.
+ *
+ * [thumbOnlyDrag] (owner device feedback 2026-12-22): stepped
+ * sliders in scrollable screens must NOT jump when a scrolling
+ * finger lands on the track — only a grab on the thumb itself
+ * (48dp grab zone) starts a drag, relative to the grab point, and
+ * a track touch is left unconsumed so the page keeps scrolling.
+ * The audio seekbar keeps tap-to-seek (thumbOnlyDrag = false).
  *
  * [stepCount] > 0 marks a stepped slider (font size): a light haptic
  * tick fires when the step changes mid-drag instead of on release.
@@ -864,7 +872,8 @@ fun ThinSeekBar(
     fraction: Float,
     onFractionChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    stepCount: Int = 0
+    stepCount: Int = 0,
+    thumbOnlyDrag: Boolean = false
 ) {
     var widthPx by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf(false) }
@@ -876,6 +885,7 @@ fun ThinSeekBar(
     // pointerInput(Unit) kept the first lambda, so a seek could use a
     // stale duration.
     val currentOnFractionChange by rememberUpdatedState(onFractionChange)
+    val currentFraction by rememberUpdatedState(clamped)
     val reducedMotion = rememberReducedMotion()
     val hold by animateFloatAsState(
         targetValue = if (held) 1f else 0f,
@@ -899,16 +909,29 @@ fun ThinSeekBar(
         modifier = modifier
             .height(48.dp)
             .onSizeChanged { widthPx = it.width }
-            .pointerInput(stepCount) {
+            .pointerInput(stepCount, thumbOnlyDrag) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (widthPx <= 0) return@awaitEachGesture
+                    // Thumb-only mode: a touch off the thumb is not ours —
+                    // leave it unconsumed so scrolling/tapping the track
+                    // never moves the value.
+                    val grabOffset = if (thumbOnlyDrag) {
+                        val thumbPx = 30.dp.toPx()
+                        if (!sliderThumbGrabbed(
+                                down.position.x, widthPx, currentFraction, thumbPx, 48.dp.toPx()
+                            )
+                        ) return@awaitEachGesture
+                        down.position.x - sliderThumbCenterPx(widthPx, currentFraction, thumbPx)
+                    } else 0f
                     held = true
                     Haptics.tapTick(context)
                     var lastStep = sliderStepIndex(
-                        sliderFraction(down.position.x, widthPx), stepCount
+                        sliderFraction(down.position.x - grabOffset, widthPx), stepCount
                     )
-                    currentOnFractionChange(sliderFraction(down.position.x, widthPx))
+                    if (!thumbOnlyDrag) {
+                        currentOnFractionChange(sliderFraction(down.position.x, widthPx))
+                    }
                     var lastX = down.position.x
                     var lastTime = down.uptimeMillis
                     try {
@@ -918,7 +941,7 @@ fun ThinSeekBar(
                             stretchTarget = (velocity / 6f).coerceIn(0f, 0.16f)
                             lastX = change.position.x
                             lastTime = change.uptimeMillis
-                            val f = sliderFraction(change.position.x, widthPx)
+                            val f = sliderFraction(change.position.x - grabOffset, widthPx)
                             if (stepCount > 0) {
                                 val step = sliderStepIndex(f, stepCount)
                                 if (step != lastStep) {
@@ -993,6 +1016,24 @@ fun ThinSeekBar(
 /** Touch x -> 0..1 fraction, clamped. Pure, unit-tested. */
 internal fun sliderFraction(xPx: Float, widthPx: Int): Float =
     if (widthPx <= 0) 0f else (xPx / widthPx).coerceIn(0f, 1f)
+
+/** Thumb centre x, clamped so the thumb never leaves the track. Pure. */
+internal fun sliderThumbCenterPx(widthPx: Int, fraction: Float, thumbWidthPx: Float): Float =
+    (widthPx * fraction.coerceIn(0f, 1f))
+        .coerceIn(thumbWidthPx / 2f, maxOf(thumbWidthPx / 2f, widthPx - thumbWidthPx / 2f))
+
+/** True when a touch lands inside the thumb grab zone. Pure, unit-tested. */
+internal fun sliderThumbGrabbed(
+    xPx: Float,
+    widthPx: Int,
+    fraction: Float,
+    thumbWidthPx: Float,
+    grabWidthPx: Float
+): Boolean {
+    if (widthPx <= 0) return false
+    val center = sliderThumbCenterPx(widthPx, fraction, thumbWidthPx)
+    return kotlin.math.abs(xPx - center) <= grabWidthPx / 2f
+}
 
 /** Which step a fraction falls in, for stepped-slider haptics. */
 internal fun sliderStepIndex(fraction: Float, stepCount: Int): Int =

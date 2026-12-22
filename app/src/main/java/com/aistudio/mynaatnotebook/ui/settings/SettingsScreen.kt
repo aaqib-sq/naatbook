@@ -1028,6 +1028,7 @@ fun SettingsScreen(
                         pendingFontSize = (12f + fraction * 24f).roundToInt().toFloat()
                     },
                     stepCount = 24,
+                    thumbOnlyDrag = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("global_font_slider")

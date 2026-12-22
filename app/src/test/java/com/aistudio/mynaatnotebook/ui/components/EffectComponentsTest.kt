@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import com.aistudio.mynaatnotebook.ui.reader.sliderFraction
 import com.aistudio.mynaatnotebook.ui.reader.sliderStepIndex
+import com.aistudio.mynaatnotebook.ui.reader.sliderThumbGrabbed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +27,22 @@ class EffectComponentsTest {
         assertEquals(12, sliderStepIndex(0.5f, 24))
         assertEquals(24, sliderStepIndex(1f, 24))
         assertEquals(0, sliderStepIndex(0.9f, 0))
+    }
+
+    @Test
+    fun sliderThumbGrabZone() {
+        // width 400, thumb 60 wide, grab zone 96: fraction 0.5 -> centre 200.
+        assertTrue(sliderThumbGrabbed(200f, 400, 0.5f, 60f, 96f))
+        assertTrue(sliderThumbGrabbed(152f, 400, 0.5f, 60f, 96f))
+        assertTrue(sliderThumbGrabbed(248f, 400, 0.5f, 60f, 96f))
+        // Track taps away from the thumb must not grab (scroll jump bug).
+        assertFalse(sliderThumbGrabbed(151f, 400, 0.5f, 60f, 96f))
+        assertFalse(sliderThumbGrabbed(400f, 400, 0.5f, 60f, 96f))
+        assertFalse(sliderThumbGrabbed(0f, 400, 0.5f, 60f, 96f))
+        // Ends: centre clamps inside, grab still works at the edge.
+        assertTrue(sliderThumbGrabbed(0f, 400, 0f, 60f, 96f))
+        assertTrue(sliderThumbGrabbed(400f, 400, 1f, 60f, 96f))
+        assertFalse(sliderThumbGrabbed(200f, 0, 0.5f, 60f, 96f))
     }
 
     @Test
