@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,12 +25,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
@@ -40,11 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.mynaatnotebook.R
@@ -52,6 +61,7 @@ import com.aistudio.mynaatnotebook.data.CustomFont
 import com.aistudio.mynaatnotebook.ui.theme.FontCategory
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.ui.theme.FontScriptDetector
+import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 
 /** Sentinel choice key meaning "follow the global Settings font" (per-entry overrides). */
 const val FONT_FOLLOW_SETTINGS = "follow_settings"
@@ -145,14 +155,16 @@ fun FontPickerDialog(
             val reducedMotion = rememberReducedMotion()
 
             Column {
-                // Pinned import button at the top — never buried under imported fonts.
+                // Pinned import action at the top — a compact pill, not a
+                // full-width slab (owner device feedback 2026-12-22: the
+                // 48dp full-width button dwarfed the list it serves).
+                // Still always visible without scrolling.
                 if (importAction != null) {
-                    val importShape = RoundedCornerShape(12.dp)
+                    val importShape = RoundedCornerShape(20.dp)
                     val importInteraction = remember { MutableInteractionSource() }
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
+                            .height(40.dp)
                             .pressScale(importInteraction)
                             .clip(importShape)
                             .background(raisedTileColor())
@@ -162,9 +174,17 @@ fun FontPickerDialog(
                                 indication = ripple(),
                                 onClick = importAction
                             )
+                            .padding(horizontal = 14.dp)
                             .testTag("import_font_btn"),
-                        contentAlignment = Alignment.Center
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.settings_import_font),
                             style = MaterialTheme.typography.labelLarge,
@@ -173,6 +193,77 @@ fun FontPickerDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                if (customFonts.size >= 10) {
+                    // Solid monochrome search pill — same shape/grammar as
+                    // the library search, but NO glass: glass stays only on
+                    // the library search bar (owner order 2026-12-21).
+                    // Replaces the tall M3 OutlinedTextField (floating
+                    // label, no icon, no clear) that clashed with the
+                    // dialog and ate list height.
+                    val searchShape = RoundedCornerShape(24.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(searchShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .flatBorder(searchShape)
+                            .padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = stringResource(R.string.library_search_cd),
+                            tint = secondaryTextColor(),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        BasicTextField(
+                            value = fontQuery,
+                            onValueChange = { fontQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onBackground
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("font_search_input"),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (fontQuery.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.settings_font_search_hint),
+                                            color = secondaryTextColor(),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                        if (fontQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { fontQuery = "" },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("font_search_clear")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.library_clear_search),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                 }
@@ -186,7 +277,7 @@ fun FontPickerDialog(
                 ) {
                     items(FontCategory.entries, key = { it.key }) { category ->
                         val selected = selectedCategory == category
-                        val chipShape = RoundedCornerShape(12.dp)
+                        val chipShape = RoundedCornerShape(18.dp)
                         val chipInteraction = remember { MutableInteractionSource() }
                         val animDuration = if (reducedMotion) 0 else 180
                         val bgColor by animateColorAsState(
@@ -211,12 +302,17 @@ fun FontPickerDialog(
                                     indication = ripple(),
                                     onClick = { selectedCategoryKey = category.key }
                                 )
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
                                 .testTag("font_category_${category.key}"),
                             contentAlignment = Alignment.Center
                         ) {
+                            val chipCount = FontScriptDetector.builtinKeysFor(category, builtinKeys).size +
+                                customFonts.count { font ->
+                                    category == FontCategory.ALL ||
+                                        category in (customFontCategories[font.id] ?: emptySet())
+                                }
                             Text(
-                                text = fontCategoryLabel(category),
+                                text = fontCategoryLabel(category) + "  " + chipCount,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = fgColor,
@@ -224,18 +320,6 @@ fun FontPickerDialog(
                             )
                         }
                     }
-                }
-
-                if (customFonts.size >= 10) {
-                    OutlinedTextField(
-                        value = fontQuery,
-                        onValueChange = { fontQuery = it },
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.settings_font_search_hint)) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                    )
                 }
 
                 // weight(1f, fill = false) shrinks the list on compact screens so neither
@@ -253,7 +337,8 @@ fun FontPickerDialog(
                                 family = lead.family,
                                 selected = currentChoice == lead.choiceKey,
                                 testTag = lead.testTag,
-                                onClick = { onPick(lead.choiceKey) }
+                                onClick = { onPick(lead.choiceKey) },
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -268,7 +353,8 @@ fun FontPickerDialog(
                             family = FontChoices.builtinFamily(key),
                             selected = currentChoice == key,
                             testTag = "font_picker_row_$key",
-                            onClick = { onPick(key) }
+                            onClick = { onPick(key) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                     if (!searching && visibleCustomFonts.isNotEmpty()) {
@@ -294,17 +380,27 @@ fun FontPickerDialog(
                             testTag = "font_picker_row_$key",
                             onClick = { onPick(key) },
                             onDelete = onDeleteRequest?.let { req -> { req(font) } },
-                            deleteTestTag = "font_picker_delete_${font.id}"
+                            deleteTestTag = "font_picker_delete_${font.id}",
+                            modifier = Modifier.animateItem()
                         )
                     }
                     if (searching && visibleCustomFonts.isEmpty()) {
                         item(key = "search_none") {
-                            Text(
-                                text = stringResource(R.string.settings_font_search_none),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 12.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_font_search_none),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { fontQuery = "" }) {
+                                    Text(stringResource(R.string.library_clear_search))
+                                }
+                            }
                         }
                     } else if (!searching && visibleBuiltins.isEmpty() && visibleCustomFonts.isEmpty() && !showLeadChoices) {
                         item(key = "category_empty") {
@@ -317,7 +413,10 @@ fun FontPickerDialog(
                                 ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 16.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 20.dp),
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -339,12 +438,13 @@ fun FontPickerRow(
     testTag: String,
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null,
-    deleteTestTag: String? = null
+    deleteTestTag: String? = null,
+    modifier: Modifier = Modifier
 ) {
     val rowShape = RoundedCornerShape(12.dp)
     val interactionSource = remember { MutableInteractionSource() }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale(interactionSource, pressedScale = 0.985f)
             .clip(rowShape)
@@ -363,7 +463,7 @@ fun FontPickerRow(
                 indication = ripple(),
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -379,22 +479,31 @@ fun FontPickerRow(
                 sample,
                 fontFamily = family,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = secondaryTextColor(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
         if (selected) {
-            Icon(imageVector = Icons.Default.Check, contentDescription = null)
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(20.dp)
+            )
         }
         if (onDelete != null) {
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier.testTag(deleteTestTag ?: "font_picker_delete")
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag(deleteTestTag ?: "font_picker_delete")
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = stringResource(R.string.settings_font_delete_cd, label)
+                    contentDescription = stringResource(R.string.settings_font_delete_cd, label),
+                    tint = secondaryTextColor(),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

@@ -57,7 +57,7 @@
     <string name="settings_font_sans">Sans</string>
     <string name="settings_font_nastaliq">Nastaliq</string>
     <string name="settings_font_custom_missing">Imported font</string>
-    <string name="settings_import_font">+ Import font</string>
+    <string name="settings_import_font">Import font</string>
     <string name="settings_font_imported_count">Imported fonts · %1$d</string>
     <string name="settings_font_search_hint">Search fonts</string>
     <string name="settings_font_search_none">No fonts match your search</string>

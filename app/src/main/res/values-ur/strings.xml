@@ -57,7 +57,7 @@
     <string name="settings_font_sans">سانز</string>
     <string name="settings_font_nastaliq">نستعلیق</string>
     <string name="settings_font_custom_missing">درآمد شدہ فونٹ</string>
-    <string name="settings_import_font">+ فونٹ درآمد کریں</string>
+    <string name="settings_import_font">فونٹ درآمد کریں</string>
     <string name="settings_font_imported_count">درآمد شدہ فونٹس · %1$d</string>
     <string name="settings_font_search_hint">فونٹ تلاش کریں</string>
     <string name="settings_font_search_none">آپ کی تلاش سے کوئی فونٹ نہیں ملا</string>
