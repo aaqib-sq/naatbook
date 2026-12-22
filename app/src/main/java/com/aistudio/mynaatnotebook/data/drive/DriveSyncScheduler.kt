@@ -50,6 +50,7 @@ class DriveSyncScheduler @Inject constructor(
         const val TAG_PERIODIC = "drive_sync_periodic"
         const val INPUT_MANUAL = "manual"
         const val INPUT_PERIODIC = "periodic"
+        const val INPUT_ENQUEUED_AT_MS = "enqueued_at_ms"
         private const val BACKOFF_SECONDS = 30L
     }
 
@@ -59,28 +60,54 @@ class DriveSyncScheduler @Inject constructor(
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
 
-    /** Enqueue a user-initiated "Sync now" backup (expedited, network-aware, resumable). */
-    suspend fun enqueueManualSync(): UUID {
-        settingsStore.setDriveCancelRequested(false)
+    /**
+     * Enqueue a user-initiated "Sync now" backup (expedited, network-aware, resumable).
+     * Returns true only if a new run was queued; false when a sync is already running or waiting.
+     */
+    suspend fun enqueueManualSync(): Boolean {
+        val wm = workManager()
+        val existing = runCatching { wm.getWorkInfosForUniqueWork(UNIQUE_SYNC_WORK).get() }
+            .getOrNull()
+            .orEmpty()
+        if (existing.any {
+                it.state == WorkInfo.State.RUNNING ||
+                    it.state == WorkInfo.State.ENQUEUED ||
+                    it.state == WorkInfo.State.BLOCKED
+            }
+        ) {
+            return false
+        }
+        val enqueuedAt = System.currentTimeMillis()
         val request = OneTimeWorkRequestBuilder<DriveSyncWorker>()
             .setConstraints(networkConstraint())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_SECONDS, TimeUnit.SECONDS)
             .addTag(TAG_SYNC)
-            .setInputData(workDataOf(INPUT_MANUAL to true, INPUT_PERIODIC to false))
+            .setInputData(
+                workDataOf(
+                    INPUT_MANUAL to true,
+                    INPUT_PERIODIC to false,
+                    INPUT_ENQUEUED_AT_MS to enqueuedAt
+                )
+            )
             .build()
-        workManager().enqueueUniqueWork(UNIQUE_SYNC_WORK, ExistingWorkPolicy.KEEP, request)
-        return request.id
+        wm.enqueueUniqueWork(UNIQUE_SYNC_WORK, ExistingWorkPolicy.KEEP, request)
+        return true
     }
 
     /** Enqueue a silent foreground-triggered auto-sync check (network-aware, resumable). */
     suspend fun enqueueAutoSync(): UUID {
-        settingsStore.setDriveCancelRequested(false)
         val request = OneTimeWorkRequestBuilder<DriveSyncWorker>()
             .setConstraints(networkConstraint())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_SECONDS, TimeUnit.SECONDS)
             .addTag(TAG_SYNC)
-            .setInputData(workDataOf(INPUT_MANUAL to false, INPUT_PERIODIC to false))
+            .setInputData(
+                workDataOf(
+                    INPUT_MANUAL to false,
+                    INPUT_PERIODIC to false,
+                    INPUT_ENQUEUED_AT_MS to System.currentTimeMillis()
+                )
+            )
             .build()
         workManager().enqueueUniqueWork(UNIQUE_SYNC_WORK, ExistingWorkPolicy.KEEP, request)
         return request.id
@@ -127,12 +154,12 @@ class DriveSyncScheduler @Inject constructor(
      * Daily/Weekly periodic schedules.
      */
     suspend fun cancelActiveSync(activeWorkId: UUID? = null) {
-        settingsStore.setDriveCancelRequested(true)
+        settingsStore.recordDriveCancel(activeWorkId?.toString(), System.currentTimeMillis())
         val wm = workManager()
         if (activeWorkId != null) {
             // Cancelling a specific periodic WorkInfo ID would cancel its recurrence;
             // only target it directly when it is a one-time sync, and otherwise stop
-            // the unique one-time queue while the worker exits on cancelRequested.
+            // the unique one-time queue while the worker exits on cancel token.
             wm.cancelUniqueWork(UNIQUE_SYNC_WORK)
             val info = runCatching { wm.getWorkInfoById(activeWorkId).get() }.getOrNull()
             if (info != null && TAG_PERIODIC !in info.tags) {
@@ -145,7 +172,7 @@ class DriveSyncScheduler @Inject constructor(
 
     /** Cancels all Drive sync work (used on account disconnect). */
     suspend fun cancelAllSyncWork() {
-        settingsStore.setDriveCancelRequested(true)
+        settingsStore.recordDriveCancel(null, System.currentTimeMillis())
         val wm = workManager()
         wm.cancelUniqueWork(UNIQUE_SYNC_WORK)
         wm.cancelUniqueWork(UNIQUE_PERIODIC_WORK)

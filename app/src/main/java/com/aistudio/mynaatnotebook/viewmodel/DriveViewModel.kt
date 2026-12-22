@@ -99,6 +99,16 @@ class DriveViewModel @Inject constructor(
     /** True when a manual/foreground sync is queued waiting for internet connectivity. */
     val syncWaitingNetwork: StateFlow<Boolean> = _syncWaitingNetwork.asStateFlow()
 
+    private val _syncRetrying = MutableStateFlow(false)
+    /** True when WorkManager is backing off to retry a transient sync failure. */
+    val syncRetrying: StateFlow<Boolean> = _syncRetrying.asStateFlow()
+
+    private val _consentNeeded = MutableStateFlow(false)
+    /** True when background Drive sync paused awaiting Google permission (tap banner to allow). */
+    val consentNeeded: StateFlow<Boolean> = _consentNeeded.asStateFlow()
+
+    private var backgroundConsentIntent: Intent? = null
+
     private val _pendingRestoreUri = MutableStateFlow<Uri?>(null)
     /** Downloaded Drive backup awaiting the merge/replace choice. */
     val pendingRestoreUri: StateFlow<Uri?> = _pendingRestoreUri.asStateFlow()
@@ -154,12 +164,13 @@ class DriveViewModel @Inject constructor(
                 email != null && isSyncStale(at, System.currentTimeMillis())
             }.collect { _staleReminder.value = it }
         }
-        // Mirror recoverable consent intents emitted by DriveSyncWorker.
+        // Surface background worker consent prompts as an explicit banner instead
+        // of unexpectedly launching Google's OAuth dialog on opening Settings.
         viewModelScope.launch {
             authBridge.consentIntent.collect { intent ->
                 if (intent != null) {
-                    pendingAction = PendingAction.SYNC
-                    _consentIntent.value = intent
+                    backgroundConsentIntent = intent
+                    _consentNeeded.value = true
                     authBridge.consumeConsentIntent()
                 }
             }
@@ -183,13 +194,20 @@ class DriveViewModel @Inject constructor(
                     _operation.value = DriveOp.SYNC
                     val waiting = active.state == WorkInfo.State.ENQUEUED ||
                         active.state == WorkInfo.State.BLOCKED
-                    _syncWaitingNetwork.value = waiting
+                    val retryAttempt = maxOf(
+                        active.runAttemptCount,
+                        active.progress.getInt(DriveSyncWorker.KEY_RETRY_ATTEMPT, 0)
+                    )
+                    val retrying = waiting && retryAttempt > 0
+                    _syncRetrying.value = retrying
+                    _syncWaitingNetwork.value = waiting && !retrying
                     _progress.value = if (!waiting) {
                         active.progress.getFloat(DriveSyncWorker.KEY_PROGRESS, 0f).coerceIn(0f, 1f)
                     } else {
                         0f
                     }
                 } else {
+                    _syncRetrying.value = false
                     _syncWaitingNetwork.value = false
                     _operation.value = null
                     _progress.value = null
@@ -262,14 +280,29 @@ class DriveViewModel @Inject constructor(
 
     fun syncNow() = enqueueManualSync()
 
+    /** Opens Google's consent screen when the user taps the permission banner. */
+    fun launchPendingConsent() {
+        val intent = backgroundConsentIntent ?: return
+        backgroundConsentIntent = null
+        _consentNeeded.value = false
+        pendingAction = PendingAction.SYNC
+        _consentIntent.value = intent
+    }
+
     private fun enqueueManualSync() {
         if (_isSyncing.value || isDownloading || workerSyncActive) return
         _isSyncing.value = true
         _operation.value = DriveOp.SYNC
         _progress.value = 0f
         viewModelScope.launch {
-            driveScheduler.enqueueManualSync()
-            statusReporter.show(R.string.status_drive_sync_queued)
+            val enqueued = driveScheduler.enqueueManualSync()
+            if (enqueued) {
+                statusReporter.show(R.string.status_drive_sync_queued)
+            } else if (!workerSyncActive) {
+                _operation.value = null
+                _progress.value = null
+                _isSyncing.value = false
+            }
         }
     }
 
@@ -283,6 +316,7 @@ class DriveViewModel @Inject constructor(
         isDownloading = true
         _isSyncing.value = true
         _operation.value = DriveOp.DOWNLOAD
+        _progress.value = 0f
         downloadJob = viewModelScope.launch {
             try {
                 driveManager.remoteBackups()
@@ -435,6 +469,8 @@ class DriveViewModel @Inject constructor(
     }
 
     fun disconnect() {
+        backgroundConsentIntent = null
+        _consentNeeded.value = false
         viewModelScope.launch {
             driveScheduler.cancelAllSyncWork()
             driveManager.signOut()

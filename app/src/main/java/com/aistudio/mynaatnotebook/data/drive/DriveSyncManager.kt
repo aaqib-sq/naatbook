@@ -112,8 +112,18 @@ sealed interface SyncOutcome {
     data object SkippedEmpty : SyncOutcome
 }
 
-private class DriveHttpException(val code: Int, message: String) : IOException(message) {
-    val isRetryable: Boolean get() = code == 429 || code in 500..599
+private class DriveHttpException(
+    val code: Int,
+    message: String,
+    val reason: String? = null
+) : IOException(message) {
+    val isRetryable: Boolean get() = code == 408 || code == 429 || code in 500..599
+    val isQuotaExceeded: Boolean
+        get() = code == 403 && (
+            reason.equals("storageQuotaExceeded", ignoreCase = true) ||
+                reason.equals("quotaExceeded", ignoreCase = true) ||
+                message?.contains("quota", ignoreCase = true) == true
+            )
 }
 
 private class SessionExpiredException : IOException("Resumable upload session expired")
@@ -266,12 +276,24 @@ class DriveSyncManager @Inject constructor(
                 if (existingSession != null) {
                     settingsStore.setDrivePendingSessionJson(null)
                 }
+                // Empty-library pre-check before zipping custom fonts or staging a ZIP.
+                if (DriveSyncPolicy.decideUpload(backupManager.entryCount()) ==
+                    UploadDecision.SKIP_EMPTY_OVER_EXISTING
+                ) {
+                    clearPendingUpload()
+                    return@runCatching SyncOutcome.SkippedEmpty
+                }
                 activeSession = null
                 onStage(SyncStage.PREPARING)
                 onProgress(0f)
-                val exportResult = backupManager.exportBackupToFile(staged) { p ->
-                    onProgress((p * 0.25f).coerceIn(0f, 0.25f))
-                }.getOrThrow()
+                val exportResult = try {
+                    backupManager.exportBackupToFile(staged) { p ->
+                        onProgress((p * 0.25f).coerceIn(0f, 0.25f))
+                    }.getOrThrow()
+                } catch (e: Throwable) {
+                    runCatching { clearPendingUpload() }
+                    throw e
+                }
                 entryCount = exportResult.count
                 skippedAudio = exportResult.skippedAudio
                 if (DriveSyncPolicy.decideUpload(entryCount) ==
@@ -359,8 +381,8 @@ class DriveSyncManager @Inject constructor(
                 onProgress(0.95f)
                 val meta = uploadedMeta
                 withApi(account) { token ->
-                    val remoteMd5 = meta.md5Checksum
-                        ?: runCatching { remoteMd5(token, meta.id) }.getOrNull()
+                    // Let IOException/DriveHttpException propagate so verification never silently skips.
+                    val remoteMd5 = meta.md5Checksum ?: remoteMd5(token, meta.id)
                     if (remoteMd5 != null && !remoteMd5.equals(stagedMd5, ignoreCase = true)) {
                         clearOnFailure = true
                         runCatching { deleteFile(token, meta.id) }
@@ -370,6 +392,9 @@ class DriveSyncManager @Inject constructor(
                             resId = R.string.status_drive_error_verify
                         )
                     }
+
+                    // Once verified, cancelling during old-backup rotation must never delete this backup.
+                    uploadedMeta = null
 
                     // 4. Rotation: keep newest KEEP_BACKUPS + oldest non-empty pinned backup.
                     if (entryCount > 0) {
@@ -466,7 +491,8 @@ class DriveSyncManager @Inject constructor(
 
     /**
      * Nine-fixes (flaw 9): the first [maxTitles] entry titles of one Drive
-     * backup, for the restore chooser preview.
+     * backup, for the restore chooser preview. Streams only the leading
+     * manifest entry directly from the HTTP response (B4).
      */
     suspend fun peekBackupTitles(fileId: String, maxTitles: Int = 3): Result<List<String>> =
         withContext(Dispatchers.IO) {
@@ -474,12 +500,22 @@ class DriveSyncManager @Inject constructor(
                 val account = signedInAccount()
                     ?: throw DriveException("Not connected", needsReconnect = true)
                 withApi(account) { token ->
-                    val temp = File(context.cacheDir, "drive-peek-$fileId.zip")
-                    try {
-                        downloadFile(token, fileId, temp) {}
-                        backupManager.peekEntryTitles(Uri.fromFile(temp), maxTitles).getOrThrow()
-                    } finally {
-                        runCatching { temp.delete() }
+                    val conn = openConnection("$FILES_URL/$fileId?alt=media", token, "GET")
+                    cancellableExchange(conn) { c ->
+                        val code = c.responseCode
+                        if (code !in 200..299) {
+                            val (msg, reason) = errorDetail(c)
+                            drainAndClose(c)
+                            throw DriveHttpException(code, msg, reason)
+                        }
+                        try {
+                            c.inputStream.use { input ->
+                                backupManager.peekEntryTitlesSync(input, maxTitles).getOrThrow()
+                            }
+                        } finally {
+                            // Stop reading immediately after the leading manifest entry.
+                            runCatching { c.disconnect() }
+                        }
                     }
                 }
             }
@@ -514,16 +550,28 @@ class DriveSyncManager @Inject constructor(
      * second 401 means the connection itself is broken.
      */
     private suspend fun <T> withApi(account: GoogleSignInAccount, block: suspend (String) -> T): T {
+        fun mapHttpError(e: DriveHttpException): DriveException = when {
+            e.isQuotaExceeded -> DriveException(
+                e.message ?: "Google Drive storage is full",
+                isRetryable = false,
+                resId = R.string.status_drive_error_quota
+            )
+            e.isRetryable -> DriveException(
+                e.message ?: "Drive error ${e.code}",
+                isRetryable = true,
+                resId = R.string.status_drive_error_network
+            )
+            else -> DriveException(
+                e.message ?: "Drive error ${e.code}",
+                isRetryable = false,
+                resId = R.string.status_drive_error_generic
+            )
+        }
         var token = accessToken(account)
         try {
             return block(token)
         } catch (e: DriveHttpException) {
-            if (e.code != 401) throw DriveException(
-                e.message ?: "Drive error ${e.code}",
-                isRetryable = e.isRetryable,
-                resId = if (e.isRetryable) R.string.status_drive_error_network
-                else R.string.status_drive_error_generic
-            )
+            if (e.code != 401) throw mapHttpError(e)
         } catch (e: IOException) {
             if (e is DriveException || e is CancellationException) throw e
             throw DriveException(
@@ -540,12 +588,7 @@ class DriveSyncManager @Inject constructor(
             if (e.code == 401) {
                 throw DriveException("Session expired — connect again", needsReconnect = true)
             }
-            throw DriveException(
-                e.message ?: "Drive error ${e.code}",
-                isRetryable = e.isRetryable,
-                resId = if (e.isRetryable) R.string.status_drive_error_network
-                else R.string.status_drive_error_generic
-            )
+            throw mapHttpError(e)
         } catch (e: IOException) {
             if (e is DriveException || e is CancellationException) throw e
             throw DriveException(
@@ -568,19 +611,32 @@ class DriveSyncManager @Inject constructor(
         return conn
     }
 
-    private fun errorMessage(conn: HttpURLConnection): String {
+    private fun errorDetail(conn: HttpURLConnection): Pair<String, String?> {
         val body = runCatching {
             conn.errorStream?.bufferedReader()?.use { it.readText() }
         }.getOrNull().orEmpty()
         val parsed = runCatching {
-            JSONObject(body).optJSONObject("error")?.optString("message")
+            val errObj = JSONObject(body).optJSONObject("error")
+            val msg = errObj?.optString("message")?.takeIf { it.isNotBlank() }
+            val reason = errObj?.optJSONArray("errors")
+                ?.optJSONObject(0)
+                ?.optString("reason")
+                ?.takeIf { it.isNotBlank() }
+            msg to reason
         }.getOrNull()
-        return parsed?.takeIf { it.isNotBlank() } ?: "Google Drive error (${conn.responseCode})"
+        val message = parsed?.first ?: "Google Drive error (${conn.responseCode})"
+        return message to parsed?.second
     }
+
+    private fun errorMessage(conn: HttpURLConnection): String = errorDetail(conn).first
 
     private fun checkedBody(conn: HttpURLConnection): String {
         val code = conn.responseCode
-        if (code !in 200..299) throw DriveHttpException(code, errorMessage(conn))
+        if (code !in 200..299) {
+            val (msg, reason) = errorDetail(conn)
+            drainAndClose(conn)
+            throw DriveHttpException(code, msg, reason)
+        }
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
@@ -609,16 +665,18 @@ class DriveSyncManager @Inject constructor(
         return folderId
     }
 
-    private fun findFolder(token: String): String? {
+    private suspend fun findFolder(token: String): String? {
         val query = URLEncoder.encode(
             "name = '$FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false", "UTF-8"
         )
         val conn = openConnection("$FILES_URL?q=$query&fields=files(id,name)&spaces=drive", token, "GET")
-        val files = JSONObject(checkedBody(conn)).optJSONArray("files") ?: return null
+        val body = cancellableExchange(conn) { c -> checkedBody(c) }
+        currentCoroutineContext().ensureActive()
+        val files = JSONObject(body).optJSONArray("files") ?: return null
         return if (files.length() > 0) files.getJSONObject(0).getString("id") else null
     }
 
-    private fun createFolder(token: String): String {
+    private suspend fun createFolder(token: String): String {
         val bodyBytes = JSONObject()
             .put("name", FOLDER_NAME)
             .put("mimeType", FOLDER_MIME)
@@ -628,13 +686,17 @@ class DriveSyncManager @Inject constructor(
         conn.doOutput = true
         conn.setFixedLengthStreamingMode(bodyBytes.size)
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        conn.outputStream.use { it.write(bodyBytes) }
-        return JSONObject(checkedBody(conn)).getString("id")
+        val body = cancellableExchange(conn) { c ->
+            c.outputStream.use { it.write(bodyBytes) }
+            checkedBody(c)
+        }
+        currentCoroutineContext().ensureActive()
+        return JSONObject(body).getString("id")
     }
 
-    private fun ensureFolder(token: String): String = findFolder(token) ?: createFolder(token)
+    private suspend fun ensureFolder(token: String): String = findFolder(token) ?: createFolder(token)
 
-    private fun listBackups(token: String, folderId: String): List<DriveBackupInfo> {
+    private suspend fun listBackups(token: String, folderId: String): List<DriveBackupInfo> {
         val query = URLEncoder.encode(
             "'$folderId' in parents and name contains '$BACKUP_FILE_PREFIX' and trashed = false",
             "UTF-8"
@@ -643,7 +705,9 @@ class DriveSyncManager @Inject constructor(
             "$FILES_URL?q=$query&fields=files(id,name,createdTime)&orderBy=createdTime%20desc",
             token, "GET"
         )
-        val files = JSONObject(checkedBody(conn)).optJSONArray("files") ?: return emptyList()
+        val body = cancellableExchange(conn) { c -> checkedBody(c) }
+        currentCoroutineContext().ensureActive()
+        val files = JSONObject(body).optJSONArray("files") ?: return emptyList()
         return buildList {
             for (i in 0 until files.length()) {
                 val file = files.getJSONObject(i)
@@ -736,16 +800,16 @@ class DriveSyncManager @Inject constructor(
         init.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         init.setRequestProperty("X-Upload-Content-Type", "application/zip")
         init.setRequestProperty("X-Upload-Content-Length", file.length().toString())
-        val (initCode, sessionUri, errMsg) = cancellableExchange(init) { c ->
+        val (initCode, sessionUri, errDetail) = cancellableExchange(init) { c ->
             c.outputStream.use { it.write(metaBytes) }
             val code = c.responseCode
             val uri = c.getHeaderField("Location")
-            val msg = if (code !in 200..299) errorMessage(c) else ""
+            val detail = if (code !in 200..299) errorDetail(c) else ("" to null)
             drainAndClose(c)
-            Triple(code, uri, msg)
+            Triple(code, uri, detail)
         }
         currentCoroutineContext().ensureActive()
-        if (initCode !in 200..299) throw DriveHttpException(initCode, errMsg)
+        if (initCode !in 200..299) throw DriveHttpException(initCode, errDetail.first, errDetail.second)
         return sessionUri ?: throw DriveException(
             "Drive did not start the upload",
             isRetryable = true,
@@ -802,9 +866,9 @@ class DriveSyncManager @Inject constructor(
                     SessionStatus.Expired
                 }
                 else -> {
-                    val msg = errorMessage(c)
+                    val (msg, reason) = errorDetail(c)
                     drainAndClose(c)
-                    throw DriveHttpException(code, msg)
+                    throw DriveHttpException(code, msg, reason)
                 }
             }
         }
@@ -824,24 +888,29 @@ class DriveSyncManager @Inject constructor(
         var lastReportedProgress = uploadMappedProgress(offset, total)
         var lastReportedTimeMs = 0L
         var consecutiveRetries = 0
+        val streamBuffer = ByteArray(BUFFER_SIZE)
 
-        RandomAccessFile(file, "r").use { raf ->
-            val streamBuffer = ByteArray(BUFFER_SIZE)
-            while (offset < total) {
-                currentCoroutineContext().ensureActive()
-                val want = minOf(CHUNK_SIZE.toLong(), total - offset).toInt()
-                val conn = openConnection(session.sessionUri, token, "PUT")
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(want)
-                conn.setRequestProperty(
-                    "Content-Range", "bytes $offset-${offset + want - 1}/$total"
-                )
-                try {
-                    val chunkResult = cancellableExchange(conn) { c ->
+        while (offset < total) {
+            currentCoroutineContext().ensureActive()
+            val want = minOf(CHUNK_SIZE.toLong(), total - offset).toInt()
+            val conn = openConnection(session.sessionUri, token, "PUT")
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(want)
+            conn.setRequestProperty(
+                "Content-Range", "bytes $offset-${offset + want - 1}/$total"
+            )
+            try {
+                // Keep RandomAccessFile scoped strictly inside cancellableExchange so
+                // cancellation cannot close the FD while the HTTP thread is reading it.
+                val chunkResult = cancellableExchange(conn) { c ->
+                    RandomAccessFile(file, "r").use { raf ->
                         raf.seek(offset)
                         var sent = 0
                         c.outputStream.use { out ->
                             while (sent < want) {
+                                if (Thread.currentThread().isInterrupted) {
+                                    throw IOException("Upload interrupted")
+                                }
                                 val toRead = minOf(streamBuffer.size, want - sent)
                                 val n = raf.read(streamBuffer, 0, toRead)
                                 if (n < 0) {
@@ -880,70 +949,70 @@ class DriveSyncManager @Inject constructor(
                                 SessionStatus.Expired
                             }
                             else -> {
-                                val msg = errorMessage(c)
+                                val (msg, reason) = errorDetail(c)
                                 drainAndClose(c)
-                                throw DriveHttpException(code, msg)
+                                throw DriveHttpException(code, msg, reason)
                             }
                         }
                     }
-                    currentCoroutineContext().ensureActive()
-                    when (chunkResult) {
+                }
+                currentCoroutineContext().ensureActive()
+                when (chunkResult) {
+                    is SessionStatus.Complete -> {
+                        onProgress(0.95f)
+                        return chunkResult.meta
+                    }
+                    is SessionStatus.Incomplete -> {
+                        consecutiveRetries = 0
+                        offset = chunkResult.nextOffset
+                        lastReportedProgress = uploadMappedProgress(offset, total)
+                        onProgress(lastReportedProgress)
+                    }
+                    SessionStatus.Expired -> throw SessionExpiredException()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: DriveException) {
+                throw e
+            } catch (e: DriveHttpException) {
+                if (e.isRetryable && consecutiveRetries < MAX_CHUNK_RETRIES) {
+                    delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
+                    consecutiveRetries++
+                    when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
                         is SessionStatus.Complete -> {
                             onProgress(0.95f)
-                            return chunkResult.meta
+                            return status.meta
                         }
                         is SessionStatus.Incomplete -> {
-                            consecutiveRetries = 0
-                            offset = chunkResult.nextOffset
+                            offset = status.nextOffset
                             lastReportedProgress = uploadMappedProgress(offset, total)
                             onProgress(lastReportedProgress)
                         }
                         SessionStatus.Expired -> throw SessionExpiredException()
                     }
-                } catch (e: CancellationException) {
+                } else {
                     throw e
-                } catch (e: SessionExpiredException) {
-                    throw e
-                } catch (e: DriveException) {
-                    throw e
-                } catch (e: DriveHttpException) {
-                    if (e.isRetryable && consecutiveRetries < MAX_CHUNK_RETRIES) {
-                        delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
-                        consecutiveRetries++
-                        when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
-                            is SessionStatus.Complete -> {
-                                onProgress(0.95f)
-                                return status.meta
-                            }
-                            is SessionStatus.Incomplete -> {
-                                offset = status.nextOffset
-                                lastReportedProgress = uploadMappedProgress(offset, total)
-                                onProgress(lastReportedProgress)
-                            }
-                            SessionStatus.Expired -> throw SessionExpiredException()
+                }
+            } catch (e: IOException) {
+                if (consecutiveRetries < MAX_CHUNK_RETRIES) {
+                    delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
+                    consecutiveRetries++
+                    when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
+                        is SessionStatus.Complete -> {
+                            onProgress(0.95f)
+                            return status.meta
                         }
-                    } else {
-                        throw e
-                    }
-                } catch (e: IOException) {
-                    if (consecutiveRetries < MAX_CHUNK_RETRIES) {
-                        delay(RETRY_BACKOFFS_MS.getOrElse(consecutiveRetries) { 4_000L })
-                        consecutiveRetries++
-                        when (val status = querySessionStatusWithRetry(token, session.sessionUri, total)) {
-                            is SessionStatus.Complete -> {
-                                onProgress(0.95f)
-                                return status.meta
-                            }
-                            is SessionStatus.Incomplete -> {
-                                offset = status.nextOffset
-                                lastReportedProgress = uploadMappedProgress(offset, total)
-                                onProgress(lastReportedProgress)
-                            }
-                            SessionStatus.Expired -> throw SessionExpiredException()
+                        is SessionStatus.Incomplete -> {
+                            offset = status.nextOffset
+                            lastReportedProgress = uploadMappedProgress(offset, total)
+                            onProgress(lastReportedProgress)
                         }
-                    } else {
-                        throw e
+                        SessionStatus.Expired -> throw SessionExpiredException()
                     }
+                } else {
+                    throw e
                 }
             }
         }
@@ -984,20 +1053,23 @@ class DriveSyncManager @Inject constructor(
         onProgress: (Float) -> Unit
     ) {
         val conn = openConnection("$FILES_URL/$fileId?alt=media", token, "GET")
-        val code = cancellableExchange(conn) { c -> c.responseCode }
-        if (code !in 200..299) {
-            val msg = errorMessage(conn)
-            drainAndClose(conn)
-            throw DriveHttpException(code, msg)
-        }
-        val total = conn.contentLengthLong
         try {
-            FileOutputStream(target).use { output ->
-                cancellableExchange(conn) { c ->
+            cancellableExchange(conn) { c ->
+                val code = c.responseCode
+                if (code !in 200..299) {
+                    val (msg, reason) = errorDetail(c)
+                    drainAndClose(c)
+                    throw DriveHttpException(code, msg, reason)
+                }
+                val total = c.contentLengthLong
+                FileOutputStream(target).use { output ->
                     c.inputStream.use { input ->
                         val buffer = ByteArray(BUFFER_SIZE)
                         var copied = 0L
                         while (true) {
+                            if (Thread.currentThread().isInterrupted) {
+                                throw IOException("Download interrupted")
+                            }
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
@@ -1005,29 +1077,30 @@ class DriveSyncManager @Inject constructor(
                             if (total > 0) onProgress(copied.toFloat() / total)
                         }
                     }
+                    output.fd.sync()
                 }
-                output.fd.sync()
             }
+            currentCoroutineContext().ensureActive()
+            val remoteMd5 = remoteMd5(token, fileId)
+            if (remoteMd5 != null && !remoteMd5.equals(md5Hex(target), ignoreCase = true)) {
+                throw DriveException(
+                    "Download verification failed — please try again",
+                    resId = R.string.status_drive_error_download_verify
+                )
+            }
+            onProgress(1f)
         } catch (t: Throwable) {
             runCatching { target.delete() }
             throw t
         }
-        val remoteMd5 = runCatching { remoteMd5(token, fileId) }.getOrNull()
-        if (remoteMd5 != null && !remoteMd5.equals(md5Hex(target), ignoreCase = true)) {
-            runCatching { target.delete() }
-            throw DriveException(
-                "Download verification failed — please try again",
-                resId = R.string.status_drive_error_download_verify
-            )
-        }
-        onProgress(1f)
     }
 
     /** MD5 of a Drive file's stored bytes, as reported by the API. */
-    private fun remoteMd5(token: String, fileId: String): String? {
+    private suspend fun remoteMd5(token: String, fileId: String): String? {
         val conn = openConnection("$FILES_URL/$fileId?fields=md5Checksum", token, "GET")
-        return JSONObject(checkedBody(conn)).optString("md5Checksum")
-            .takeIf { it.isNotBlank() }
+        val body = cancellableExchange(conn) { c -> checkedBody(c) }
+        currentCoroutineContext().ensureActive()
+        return JSONObject(body).optString("md5Checksum").takeIf { it.isNotBlank() }
     }
 
     private suspend fun md5Hex(file: File): String {
@@ -1046,11 +1119,14 @@ class DriveSyncManager @Inject constructor(
         }
     }
 
-    private fun deleteFile(token: String, fileId: String) {
+    private suspend fun deleteFile(token: String, fileId: String) {
         val conn = openConnection("$FILES_URL/$fileId", token, "DELETE")
-        val code = conn.responseCode
-        val msg = if (code !in 200..299 && code != 404) errorMessage(conn) else ""
-        drainAndClose(conn)
-        if (code !in 200..299 && code != 404) throw DriveHttpException(code, msg)
+        val (code, detail) = cancellableExchange(conn) { c ->
+            val status = c.responseCode
+            val err = if (status !in 200..299 && status != 404) errorDetail(c) else ("" to null)
+            drainAndClose(c)
+            status to err
+        }
+        if (code !in 200..299 && code != 404) throw DriveHttpException(code, detail.first, detail.second)
     }
 }

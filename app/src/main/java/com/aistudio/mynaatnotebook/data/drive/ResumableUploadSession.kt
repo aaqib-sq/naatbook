@@ -48,12 +48,14 @@ data class ResumableUploadSession(
         if (!stagedExists || totalBytes <= 0L || stagedLength != totalBytes) return false
         if (sessionUri.isBlank() || accountEmail != currentEmail) return false
         if (contentHash != currentHash) return false
-        return nowMs - createdAtMs in 0..maxAgeMs
+        val ageMs = nowMs - createdAtMs
+        return ageMs >= -MAX_CLOCK_SKEW_MS && ageMs <= maxAgeMs
     }
 
     companion object {
         // Google Drive resumable session URIs expire after about 1 week.
         const val SESSION_MAX_AGE_MS = 6L * 24L * 60L * 60L * 1000L
+        const val MAX_CLOCK_SKEW_MS = 5L * 60L * 1000L
 
         fun fromJson(raw: String?): ResumableUploadSession? {
             if (raw.isNullOrBlank()) return null

@@ -10,12 +10,15 @@ import android.security.keystore.KeyProperties
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -27,28 +30,9 @@ import kotlinx.coroutines.withContext
 /**
  * Emergency encrypted backup for the app-lock lockout screen.
  *
- * Why this exists: when every unlock method fails (PIN forgotten, biometric
- * unavailable, no security question), the only recovery is clearing app data
- * and restoring — which destroys any entries never backed up. The lockout
- * screen therefore offers to save the CURRENT library first, BEFORE any wipe.
- *
- * Privacy shape (owner decisions, 2026-10-30):
- * - The file is AES/GCM-encrypted, never plaintext: a plaintext file in
- *   shared storage would let anyone holding the phone read the notebook,
- *   defeating the lock itself.
- * - The key is app+device-bound (Android Keystore, this app's UID, this
- *   device only). No other app, file manager, or phone can use it, and the
- *   key is never written into the file or any backup.
- * - The key requires user authentication, satisfied by a device unlock
- *   within the last 5 minutes — which is exactly the state the owner is in
- *   when pressing the button (the phone is already unlocked to reach the
- *   app). No extra prompt is needed for the emergency flow.
- * - Honest limits, stated here so nobody over-promises: the key survives an
- *   app data-clear (Keystore entries live outside app data) but is DELETED
- *   on uninstall and on factory reset — an emergency file is then
- *   unrecoverable forever. Drive backup remains the primary safety net.
- *   A data-clear + import on an unlocked phone is outside the threat model:
- *   the phone lock is the primary gate; the app lock stops casual browsing.
+ * Streams AES-GCM encryption and decryption in 64 KiB chunks so large audio
+ * libraries never load the entire backup ZIP into heap memory (B3).
+ * Wire format is unchanged: `IV (12 bytes) || ciphertext || GCM tag (16 bytes)`.
  */
 @Singleton
 class EncryptedBackup @Inject constructor(
@@ -60,6 +44,7 @@ class EncryptedBackup @Inject constructor(
         private const val GCM_TAG_BITS = 128
         private const val IV_BYTES = 12
         private const val AUTH_VALIDITY_SECONDS = 300
+        private const val STREAM_BUFFER_SIZE = 64 * 1024
         const val EMERGENCY_EXTENSION = "enc"
     }
 
@@ -103,11 +88,8 @@ class EncryptedBackup @Inject constructor(
     }
 
     /**
-     * Stage a full backup ZIP, encrypt it, and publish it as
-     * Download/NaatBook/<fileName>.enc via MediaStore — the same shared
-     * folder the normal export uses, so the file survives an app
-     * data-clear. Returns the display label on success.
-     * Android 10+ only (same gate as the normal app-folder export).
+     * Stage a full backup ZIP, stream-encrypt it, and publish it as
+     * Download/NaatBook/<fileName>.enc via MediaStore.
      */
     suspend fun exportEncryptedBackup(fileName: String): Result<String> =
         withContext(Dispatchers.IO) {
@@ -119,7 +101,6 @@ class EncryptedBackup @Inject constructor(
                 var pendingUri: Uri? = null
                 try {
                     backupManager.exportBackupToFile(stagedZip).getOrThrow()
-                    val encrypted = encrypt(stagedZip.readBytes())
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                         put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
@@ -133,11 +114,28 @@ class EncryptedBackup @Inject constructor(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
                     ) ?: throw IOException("Could not create the emergency file in Downloads")
                     pendingUri = uri
-                    val written = context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(encrypted)
-                        encrypted.size
+
+                    val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                        init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                    }
+                    var plainBytes = 0L
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(iv)
+                        CipherOutputStream(out, cipher).use { cipherOut ->
+                            FileInputStream(stagedZip).use { input ->
+                                val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    cipherOut.write(buffer, 0, n)
+                                    plainBytes += n
+                                }
+                            }
+                        }
                     } ?: throw IOException("Could not write the emergency file")
-                    check(written > 0) { "Could not write the emergency file" }
+                    check(plainBytes > 0L) { "Could not write the emergency file" }
+
                     context.contentResolver.update(
                         uri,
                         ContentValues().apply {
@@ -158,18 +156,44 @@ class EncryptedBackup @Inject constructor(
         }
 
     /**
-     * Decrypt a picked .enc emergency file into a temp ZIP in cacheDir for
-     * the normal import path. The caller deletes the temp file when done.
+     * Stream-decrypt a picked .enc emergency file into a temp ZIP in cacheDir.
+     * Deletes the partial temp file on any error or authentication failure.
      */
     suspend fun decryptToTempZip(uri: Uri): Result<File> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val blob = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IOException("Could not read the emergency file")
-                val plain = decrypt(blob)
                 val temp = File(context.cacheDir, "emergency-import-${UUID.randomUUID()}.zip")
-                temp.writeBytes(plain)
-                temp
+                try {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Could not read the emergency file")
+                    input.use { stream ->
+                        val iv = ByteArray(IV_BYTES)
+                        var read = 0
+                        while (read < IV_BYTES) {
+                            val n = stream.read(iv, read, IV_BYTES - read)
+                            if (n < 0) throw IOException("Emergency file too short")
+                            read += n
+                        }
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                            init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                        }
+                        CipherInputStream(stream, cipher).use { cipherIn ->
+                            FileOutputStream(temp).use { out ->
+                                val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                                while (true) {
+                                    val n = cipherIn.read(buffer)
+                                    if (n < 0) break
+                                    out.write(buffer, 0, n)
+                                }
+                                out.fd.sync()
+                            }
+                        }
+                    }
+                    temp
+                } catch (t: Throwable) {
+                    runCatching { temp.delete() }
+                    throw t
+                }
             }
         }
 }
@@ -195,11 +219,8 @@ object PinHash {
 
 /**
  * Escalating delay after wrong PIN attempts. Pure function, unit-tested.
- * No auto-wipe ever: the delay only grows, data is never deleted for
- * wrong attempts (owner decision — a wipe would be catastrophic).
  */
 object LockAttemptPolicy {
-    /** Delay in ms before the next PIN attempt is allowed. */
     fun delayAfterFailures(failures: Int): Long = when {
         failures < 3 -> 0L
         failures == 3 -> 30_000L
@@ -210,15 +231,9 @@ object LockAttemptPolicy {
 }
 
 /**
- * Auto-lock decision on returning to the foreground. Pure function,
- * unit-tested. The app re-locks when any of these hold:
- * - the lock is off (never: there is nothing to re-lock — returns false),
- * - the timer is Immediate (0 minutes),
- * - the app stayed backgrounded at least the chosen grace period.
- * Otherwise (still inside the grace period) the session stays unlocked.
+ * Auto-lock decision on returning to the foreground. Pure function, unit-tested.
  */
 object AutoLockPolicy {
-    /** True when the app must show the lock screen on this foreground. */
     fun shouldRelock(
         lockEnabled: Boolean,
         autoLockMinutes: Int,

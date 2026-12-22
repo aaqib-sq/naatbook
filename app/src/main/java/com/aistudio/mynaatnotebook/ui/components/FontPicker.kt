@@ -136,7 +136,11 @@ fun FontPickerDialog(
             val selectedCategory = FontCategory.entries
                 .firstOrNull { it.key == selectedCategoryKey } ?: FontCategory.ALL
             var fontQuery by rememberSaveable { mutableStateOf("") }
-            val searching = fontQuery.isNotBlank()
+            val searchVisible = customFonts.size >= 10
+            if (!searchVisible && fontQuery.isNotEmpty()) {
+                fontQuery = ""
+            }
+            val searching = searchVisible && fontQuery.isNotBlank()
             val query = fontQuery.trim()
 
             val visibleBuiltins = if (searching) {

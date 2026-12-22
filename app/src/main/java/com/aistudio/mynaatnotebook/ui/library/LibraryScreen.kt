@@ -552,14 +552,42 @@ fun LibraryScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 TextButton(onClick = { viewModel.resumeKeptDraft() }) {
                                     Text(stringResource(R.string.editor_kept_draft_continue))
                                 }
-                                TextButton(onClick = { viewModel.discardKeptDraft() }) {
+                                Spacer(modifier = Modifier.weight(1f))
+                                var confirmDiscardDraft by remember { mutableStateOf(false) }
+                                TextButton(onClick = { confirmDiscardDraft = true }) {
                                     Text(
                                         stringResource(R.string.common_discard),
                                         color = HighContrastRed
+                                    )
+                                }
+                                if (confirmDiscardDraft) {
+                                    AlertDialog(
+                                        onDismissRequest = { confirmDiscardDraft = false },
+                                        title = { Text(stringResource(R.string.library_discard_draft_title)) },
+                                        text = { Text(stringResource(R.string.library_discard_draft_message)) },
+                                        confirmButton = {
+                                            TextButton(onClick = {
+                                                confirmDiscardDraft = false
+                                                viewModel.discardKeptDraft()
+                                            }) {
+                                                Text(
+                                                    stringResource(R.string.common_discard),
+                                                    color = HighContrastRed
+                                                )
+                                            }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { confirmDiscardDraft = false }) {
+                                                Text(stringResource(R.string.common_cancel))
+                                            }
+                                        }
                                     )
                                 }
                             }

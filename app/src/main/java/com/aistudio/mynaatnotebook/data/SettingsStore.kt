@@ -55,6 +55,8 @@ private val KEY_DRIVE_FOLDER_ID = stringPreferencesKey("drive_folder_id")
 private val KEY_DRIVE_FOLDER_EMAIL = stringPreferencesKey("drive_folder_email")
 private val KEY_DRIVE_PENDING_SESSION = stringPreferencesKey("drive_pending_session")
 private val KEY_DRIVE_CANCEL_REQUESTED = androidx.datastore.preferences.core.booleanPreferencesKey("drive_cancel_requested")
+private val KEY_DRIVE_CANCELLED_WORK_ID = stringPreferencesKey("drive_cancelled_work_id")
+private val KEY_DRIVE_CANCEL_BEFORE_MS = longPreferencesKey("drive_cancel_before_ms")
 private val KEY_LAST_PLAYBACK_POSITION_MS = androidx.datastore.preferences.core.longPreferencesKey("last_playback_position_ms")
 private val KEY_LAST_PLAYBACK_AUDIO_PATH = androidx.datastore.preferences.core.stringPreferencesKey("last_playback_audio_path")
 private val KEY_LOCK_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("lock_enabled")
@@ -450,6 +452,38 @@ class SettingsStore @Inject constructor(
         context.settingsDataStore.edit { it[KEY_DRIVE_CANCEL_REQUESTED] = requested }
     }
 
+    /** Records an explicit user cancel scoped to [workId] and/or requests created before [cancelBeforeMs]. */
+    suspend fun recordDriveCancel(workId: String?, cancelBeforeMs: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_DRIVE_CANCEL_REQUESTED] = true
+            prefs[KEY_DRIVE_CANCEL_BEFORE_MS] = cancelBeforeMs
+            if (!workId.isNullOrBlank()) {
+                prefs[KEY_DRIVE_CANCELLED_WORK_ID] = workId
+            }
+        }
+    }
+
+    /** True when the given sync run matches an explicit user cancel token. */
+    suspend fun isDriveRunCancelled(workId: String, enqueuedAtMs: Long): Boolean {
+        val prefs = context.settingsDataStore.data
+            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+            .first()
+        if (prefs[KEY_DRIVE_CANCELLED_WORK_ID] == workId) return true
+        val cancelBeforeMs = prefs[KEY_DRIVE_CANCEL_BEFORE_MS] ?: 0L
+        if (enqueuedAtMs > 0L && cancelBeforeMs > 0L && enqueuedAtMs <= cancelBeforeMs) return true
+        // Fallback for legacy periodic jobs scheduled before per-run metadata existed.
+        return prefs[KEY_DRIVE_CANCEL_REQUESTED] == true && enqueuedAtMs <= 0L
+    }
+
+    suspend fun clearDriveCancelTokenFor(workId: String) {
+        context.settingsDataStore.edit { prefs ->
+            if (prefs[KEY_DRIVE_CANCELLED_WORK_ID] == workId) {
+                prefs.remove(KEY_DRIVE_CANCELLED_WORK_ID)
+            }
+            prefs[KEY_DRIVE_CANCEL_REQUESTED] = false
+        }
+    }
+
     /** Forget the Drive connection entirely (local state only). */
     suspend fun clearDriveState() {
         context.settingsDataStore.edit { prefs ->
@@ -462,6 +496,8 @@ class SettingsStore @Inject constructor(
             prefs.remove(KEY_DRIVE_FOLDER_EMAIL)
             prefs.remove(KEY_DRIVE_PENDING_SESSION)
             prefs.remove(KEY_DRIVE_CANCEL_REQUESTED)
+            prefs.remove(KEY_DRIVE_CANCELLED_WORK_ID)
+            prefs.remove(KEY_DRIVE_CANCEL_BEFORE_MS)
         }
     }
 

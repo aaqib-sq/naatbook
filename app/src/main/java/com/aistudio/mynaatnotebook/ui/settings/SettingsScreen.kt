@@ -1,11 +1,16 @@
 package com.aistudio.mynaatnotebook.ui.settings
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.aistudio.mynaatnotebook.data.LocaleHelper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,12 +135,30 @@ fun SettingsScreen(
     val driveProgress by driveViewModel.progress.collectAsStateWithLifecycle()
     val driveOperation by driveViewModel.operation.collectAsStateWithLifecycle()
     val driveWaitingNetwork by driveViewModel.syncWaitingNetwork.collectAsStateWithLifecycle()
+    val driveSyncRetrying by driveViewModel.syncRetrying.collectAsStateWithLifecycle()
+    val driveConsentNeeded by driveViewModel.consentNeeded.collectAsStateWithLifecycle()
     val drivePendingRestoreUri by driveViewModel.pendingRestoreUri.collectAsStateWithLifecycle()
     val driveConsentIntent by driveViewModel.consentIntent.collectAsStateWithLifecycle()
     val driveStaleReminder by driveViewModel.staleReminder.collectAsStateWithLifecycle()
     val driveRestoreChoices by driveViewModel.restoreChoices.collectAsStateWithLifecycle()
     var driveDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
     var showClearDataConfirm by rememberSaveable { mutableStateOf(false) }
+
+    // Non-blocking notification permission request on API 33+ for background sync progress.
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { /* Sync proceeds either way; notifications appear when allowed. */ }
+    )
+    fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
+    }
 
     // App lock dialog state: PIN setup (set or change) and the
     // backup-mandatory block. Neither is saveable across process death —
@@ -154,6 +177,7 @@ fun SettingsScreen(
     val lockPinSet by lockViewModel.pinSet.collectAsStateWithLifecycle()
     val lockBiometricEnabled by lockViewModel.biometricEnabled.collectAsStateWithLifecycle()
     val lockAutoLockMinutes by lockViewModel.autoLockMinutes.collectAsStateWithLifecycle()
+    val lockLockoutUntilMs by lockViewModel.lockoutUntilMs.collectAsStateWithLifecycle()
 
     // Which font picker is open: "reader", "title", or null.
     var fontPickerTarget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -668,6 +692,7 @@ fun SettingsScreen(
                 stringResource(R.string.lock_pin_set_title)
             },
             requireCurrentPin = lockPinSet,
+            lockoutUntilMs = lockLockoutUntilMs,
             onVerifyCurrentPin = { pin, onResult ->
                 lockPinScope.launch { onResult(lockViewModel.verifyPin(pin)) }
             },
@@ -948,6 +973,7 @@ fun SettingsScreen(
                         .background(rowBg)
                         .clickable {
                             if (!selected) {
+                                LocaleHelper.writeChoice(context, mode)
                                 settingsViewModel.setAppLanguage(mode)
                                 (context as? Activity)?.recreate()
                             }
@@ -1455,6 +1481,26 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("drive_stale_reminder_text")
                             )
                         }
+                        if (driveConsentNeeded) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha()),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { driveViewModel.launchPendingConsent() }
+                                    .testTag("drive_consent_banner")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.drive_sync_consent_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
                     }
                     SettingsRowDivider(14.dp)
                     SettingsActionRow(
@@ -1465,7 +1511,10 @@ fun SettingsScreen(
                         testTag = "drive_sync_btn",
                         // Pure action row: no trailing glyph (trailing grammar).
                         trailing = {},
-                        onClick = { driveViewModel.syncNow() }
+                        onClick = {
+                            requestNotificationsIfNeeded()
+                            driveViewModel.syncNow()
+                        }
                     )
                     SettingsRowDivider()
                     SettingsActionRow(
@@ -1487,11 +1536,19 @@ fun SettingsScreen(
                         contentDescription = stringResource(R.string.settings_drive_auto),
                         enabled = !driveSyncing,
                         testTag = "drive_auto_row",
-                        onClick = { driveViewModel.setAutoSync(!driveAutoSync) },
+                        onClick = {
+                            val next = !driveAutoSync
+                            if (next) requestNotificationsIfNeeded()
+                            driveViewModel.setAutoSync(next)
+                        },
                         trailing = {
                             EffectSwitch(
                                 checked = driveAutoSync,
-                                onCheckedChange = { driveViewModel.setAutoSync(it) },
+                                enabled = !driveSyncing,
+                                onCheckedChange = { next ->
+                                    if (next) requestNotificationsIfNeeded()
+                                    driveViewModel.setAutoSync(next)
+                                },
                                 modifier = Modifier.testTag("drive_auto_switch")
                             )
                         }
@@ -1577,8 +1634,9 @@ fun SettingsScreen(
         driveProgress?.let { progress ->
             Spacer(modifier = Modifier.height(12.dp))
             Column(modifier = Modifier.fillMaxWidth()) {
+                val retrying = driveOperation == DriveViewModel.DriveOp.SYNC && driveSyncRetrying
                 val waiting = driveOperation == DriveViewModel.DriveOp.SYNC && driveWaitingNetwork
-                if (waiting) {
+                if (waiting || retrying) {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1602,6 +1660,7 @@ fun SettingsScreen(
                 ) {
                     Text(
                         text = when {
+                            retrying -> stringResource(R.string.status_drive_sync_retrying_short)
                             waiting -> stringResource(R.string.status_drive_sync_waiting_network)
                             driveOperation == DriveViewModel.DriveOp.DOWNLOAD ->
                                 stringResource(R.string.settings_progress_downloading) + " — ${(progress * 100).toInt()}%"
@@ -1959,6 +2018,7 @@ private fun backupInitialUri(persisted: String?): Uri =
 private fun PinSetupDialog(
     title: String,
     requireCurrentPin: Boolean = false,
+    lockoutUntilMs: Long = 0L,
     onVerifyCurrentPin: ((String, (Boolean) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
@@ -1969,13 +2029,39 @@ private fun PinSetupDialog(
     var current by rememberSaveable { mutableStateOf("") }
     var currentError by rememberSaveable { mutableStateOf(false) }
     var currentVerified by rememberSaveable { mutableStateOf(false) }
+    var verifyingPin by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lockoutUntilMs) {
+        while (System.currentTimeMillis() < lockoutUntilMs) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+        nowMs = System.currentTimeMillis()
+    }
+    val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
+    val isLockedOut = requireCurrentPin && !currentVerified && remainingSec > 0L
     val pinKeyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.lock_pin_set_message))
+                Text(
+                    stringResource(
+                        if (requireCurrentPin && !currentVerified) R.string.lock_pin_change_message
+                        else R.string.lock_pin_set_message
+                    )
+                )
+                if (isLockedOut) {
+                    Text(
+                        text = stringResource(
+                            R.string.lock_try_again_in,
+                            stringResource(R.string.lock_seconds_short, remainingSec.toInt())
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (requireCurrentPin && !currentVerified) {
                     OutlinedTextField(
                         value = current,
@@ -1983,6 +2069,7 @@ private fun PinSetupDialog(
                             current = it.filter { ch -> ch.isDigit() }.take(4)
                             currentError = false
                         },
+                        enabled = !isLockedOut && !verifyingPin,
                         label = { Text(stringResource(R.string.lock_pin_current)) },
                         singleLine = true,
                         keyboardOptions = pinKeyboard,
@@ -2002,6 +2089,7 @@ private fun PinSetupDialog(
                         pin = it.filter { ch -> ch.isDigit() }.take(4)
                         mismatch = false
                     },
+                    enabled = !verifyingPin,
                     label = { Text(stringResource(R.string.lock_pin_title)) },
                     singleLine = true,
                     keyboardOptions = pinKeyboard,
@@ -2014,6 +2102,7 @@ private fun PinSetupDialog(
                         confirm = it.filter { ch -> ch.isDigit() }.take(4)
                         mismatch = false
                     },
+                    enabled = !verifyingPin,
                     label = { Text(stringResource(R.string.lock_pin_confirm)) },
                     singleLine = true,
                     keyboardOptions = pinKeyboard,
@@ -2030,7 +2119,8 @@ private fun PinSetupDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = pin.length == 4 && confirm.length == 4 &&
+                enabled = !verifyingPin && !isLockedOut &&
+                    pin.length == 4 && confirm.length == 4 &&
                     (!requireCurrentPin || currentVerified || current.length == 4),
                 onClick = {
                     val trySave = {
@@ -2042,7 +2132,9 @@ private fun PinSetupDialog(
                         }
                     }
                     if (requireCurrentPin && !currentVerified) {
+                        verifyingPin = true
                         onVerifyCurrentPin?.invoke(current) { ok ->
+                            verifyingPin = false
                             if (ok) {
                                 currentVerified = true
                                 trySave()

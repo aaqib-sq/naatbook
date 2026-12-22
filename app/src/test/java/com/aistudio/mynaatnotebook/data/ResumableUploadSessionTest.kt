@@ -71,6 +71,24 @@ class ResumableUploadSessionTest {
                 stagedLength = 8_388_608L
             )
         )
+        assertTrue(
+            session.isUsableFor(
+                currentEmail = "user@example.com",
+                currentHash = "deadbeef",
+                nowMs = 1_000_000L - 60_000L,
+                stagedExists = true,
+                stagedLength = 8_388_608L
+            )
+        )
+        assertFalse(
+            session.isUsableFor(
+                currentEmail = "user@example.com",
+                currentHash = "deadbeef",
+                nowMs = 1_000_000L - ResumableUploadSession.MAX_CLOCK_SKEW_MS - 1L,
+                stagedExists = true,
+                stagedLength = 8_388_608L
+            )
+        )
     }
 
     @Test

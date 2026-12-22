@@ -224,8 +224,9 @@ class BackupManager @Inject constructor(
             put("customFonts", fontsJson)
         }
         val manifestText = root.toString()
+        val manifestByteLength = manifestText.toByteArray(Charsets.UTF_8).size.toLong()
         val audioList = if (entriesOnly) emptyList() else audioIndex.uniqueFiles.toList()
-        val totalPayloadBytes = (manifestText.length.toLong() +
+        val totalPayloadBytes = (manifestByteLength +
             audioList.sumOf { it.source.length().coerceAtLeast(0L) } +
             customFonts.sumOf { it.second.length().coerceAtLeast(0L) }).coerceAtLeast(1L)
         var writtenBytes = 0L
@@ -255,7 +256,7 @@ class BackupManager @Inject constructor(
                 manifestWriter.write(manifestText)
                 manifestWriter.flush()
                 zip.closeEntry()
-                writtenBytes += manifestText.length.toLong()
+                writtenBytes += manifestByteLength
                 reportWriteProgress()
 
                 audioList.forEach { packed ->
@@ -403,7 +404,12 @@ class BackupManager @Inject constructor(
                 ) ?: throw IOException("Could not create the backup file in Downloads")
                 pendingUri = uri
                 val written = resolver.openOutputStream(uri)?.use { output ->
-                    FileInputStream(stagedZip).use { input -> input.copyToCancellable(output) }
+                    FileInputStream(stagedZip).use { input ->
+                        input.copyToCancellable(output).also {
+                            output.flush()
+                            runCatching { (output as? FileOutputStream)?.fd?.sync() }
+                        }
+                    }
                 } ?: throw IOException("Could not write the backup file")
                 check(written > 0) { "Could not write the backup file" }
                 val publish = android.content.ContentValues().apply {
@@ -575,6 +581,11 @@ class BackupManager @Inject constructor(
         }
     }
 
+    /** Cheap room row count so Drive sync can skip empty libraries before zipping fonts. */
+    suspend fun entryCount(): Int = withContext(Dispatchers.IO) {
+        repository.entryCount()
+    }
+
     /**
      * Nine-fixes (flaw 9): the first [maxTitles] entry titles of a backup
      * file, for restore previews — the Drive chooser names what's inside
@@ -586,27 +597,64 @@ class BackupManager @Inject constructor(
             runCatching {
                 val input = context.contentResolver.openInputStream(inputUri)
                     ?: throw IOException("Could not open input stream")
-                val budget = ExtractionBudget()
-                var titles: List<String>? = null
-                ZipInputStream(BufferedInputStream(input)).use { zip ->
-                    while (true) {
-                        val entry = zip.nextEntry ?: break
-                        if (entry.name == DATA_ENTRY) {
-                            val entries = parseBackupDocument(readJsonEntry(zip, budget)).second
-                            titles = buildList {
-                                for (i in 0 until minOf(entries.length(), maxTitles)) {
-                                    entries.getJSONObject(i).optString("title")
-                                        .takeIf { it.isNotBlank() }?.let { add(it) }
-                                }
-                            }
-                            break
-                        }
-                        zip.closeEntry()
-                    }
+                input.use { stream ->
+                    peekEntryTitlesFromStream(stream, maxTitles).getOrThrow()
                 }
-                titles ?: throw IOException("Invalid backup file: $DATA_ENTRY not found")
             }
         }
+
+    /**
+     * Reads only the leading manifest entry from a ZIP [input] stream and
+     * returns up to [maxTitles] entry titles without downloading or staging
+     * audio payloads (B4).
+     */
+    suspend fun peekEntryTitlesFromStream(
+        input: InputStream,
+        maxTitles: Int = 3
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        peekEntryTitlesSync(input, maxTitles)
+    }
+
+    /** Blocking core for [peekEntryTitlesFromStream] so HttpURLConnection callbacks avoid runBlocking. */
+    internal fun peekEntryTitlesSync(
+        input: InputStream,
+        maxTitles: Int = 3
+    ): Result<List<String>> = runCatching {
+        val budget = ExtractionBudget()
+        var titles: List<String>? = null
+        ZipInputStream(BufferedInputStream(input, BUFFER_SIZE)).use { zip ->
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw IOException("Interrupted")
+                val entry = zip.nextEntry ?: break
+                if (entry.name == DATA_ENTRY) {
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    var entryBytes = 0L
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw IOException("Interrupted")
+                        val count = zip.read(buffer)
+                        if (count < 0) break
+                        budget.add(count)
+                        entryBytes += count
+                        if (entryBytes > MAX_JSON_BYTES) {
+                            throw IOException("Backup metadata exceeds maximum allowed size")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    val entries = parseBackupDocument(output.toString(Charsets.UTF_8.name())).second
+                    titles = buildList {
+                        for (i in 0 until minOf(entries.length(), maxTitles)) {
+                            entries.getJSONObject(i).optString("title")
+                                .takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                    break
+                }
+                zip.closeEntry()
+            }
+        }
+        titles ?: throw IOException("Invalid backup file: $DATA_ENTRY not found")
+    }
 
     private suspend fun buildAudioIndex(
         naats: List<NaatEntity>,

@@ -710,6 +710,12 @@ class NaatViewModel @Inject constructor(
         }
         keptDraftPending = false
         _keptDraftInfo.value = null
+        // Restore activeRecordingFile so AddNaatScreen shows the ready take,
+        // preview, Discard, Re-record, and replacement warning accurately.
+        val keptRecording = draft.finishedRecordingPath?.let { path ->
+            File(path).takeIf { it.isFile && it.length() > 0L }
+        }
+        _activeRecordingFile.value = keptRecording
         // Un-park on resume: from here the draft is a live editor draft
         // again, so a later crash must restore it as a crash draft (editor
         // reopens), not as a parked one.

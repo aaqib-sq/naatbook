@@ -497,15 +497,16 @@
 
     <!-- App lock -->
     <string name="lock_title">App lock</string>
-    <string name="lock_subtitle">Lock the app with a PIN and fingerprint or face unlock</string>
+    <string name="lock_subtitle">Lock the app with a PIN and fingerprint unlock</string>
     <string name="lock_pin_title">PIN</string>
     <string name="lock_set_pin">Set PIN</string>
     <string name="lock_change_pin">Change PIN</string>
-    <string name="lock_biometric_setting">Fingerprint / face unlock</string>
+    <string name="lock_biometric_setting">Fingerprint unlock</string>
     <string name="lock_blocked_title">Back up first</string>
     <string name="lock_blocked_message">App lock can only be turned on after a backup exists. Make a Drive backup or save a local export file first, so you can always get your library back.</string>
     <string name="lock_pin_set_title">Set a 4-digit PIN</string>
     <string name="lock_pin_set_message">Enter a 4-digit PIN, then enter it again to confirm.</string>
+    <string name="lock_pin_change_message">Enter your current PIN first, then set and confirm a new 4-digit PIN.</string>
     <string name="lock_pin_confirm">Confirm PIN</string>
     <string name="lock_pin_current">Current PIN</string>
     <string name="lock_pin_mismatch">PINs do not match — try again</string>
@@ -515,8 +516,9 @@
     <string name="lock_enter_pin">Enter your PIN</string>
     <string name="lock_wrong_pin">Wrong PIN</string>
     <string name="lock_try_again_in">Try again in %1$s</string>
+    <string name="lock_seconds_short">%1$ds</string>
     <string name="lock_use_pin_instead">Use PIN instead</string>
-    <string name="lock_biometric_btn">Unlock with fingerprint / face</string>
+    <string name="lock_biometric_btn">Unlock with fingerprint</string>
     <string name="lock_biometric_title">Unlock NaatBook</string>
     <string name="lock_biometric_subtitle">Confirm it is you</string>
     <string name="lock_emergency_drive_btn">Sync to Drive</string>
@@ -533,5 +535,18 @@
     <string name="lock_autolock_10">After 10 minutes</string>
     <string name="lock_autolock_20">After 20 minutes</string>
     <string name="lock_autolock_30">After 30 minutes</string>
-    <string name="status_lock_biometric_failed">Fingerprint / face unlock failed — try your PIN</string>
+    <string name="status_lock_biometric_failed">Fingerprint unlock failed — try your PIN</string>
+    <string name="library_discard_draft_title">Discard saved draft?</string>
+    <string name="library_discard_draft_message">Your kept draft and any unsaved recording will be permanently deleted.</string>
+    <string name="status_drive_sync_retrying_short">Connection lost — retrying shortly…</string>
+    <string name="status_drive_error_quota">Google Drive storage is full — free up space and try again</string>
+    <string name="drive_sync_notif_done_title">Google Drive backup complete</string>
+    <string name="drive_sync_notif_failed_title">Google Drive sync failed</string>
+    <string name="drive_sync_notif_consent_text">Open Settings to grant Google Drive permission</string>
+    <string name="drive_sync_notif_reconnect_text">Session expired — open Settings to reconnect Drive</string>
+    <string name="drive_sync_consent_banner">Google Drive needs permission to continue syncing. Tap to allow.</string>
+    <string name="status_backup_chosen_place">Chosen place</string>
+    <string name="lock_emergency_error_android_10">Emergency files require Android 10 or newer — use Drive sync instead</string>
+    <string name="lock_emergency_error_auth">Unlock your phone again and retry</string>
+    <string name="lock_emergency_error_corrupt">This emergency file could not be unlocked or is damaged</string>
 </resources>
