@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,14 +14,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -97,6 +101,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
             .testTag("onboarding_root")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -153,7 +158,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 30.dp)
+                    .padding(bottom = 24.dp)
                     // Audit 06 H-C: a minimum, not a fixed height — large
                     // font/display scaling may grow the label past 56dp.
                     .defaultMinSize(minHeight = 56.dp)
@@ -213,10 +218,12 @@ private fun OnboardingPage(page: Int) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 30.dp),
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(64.dp))
+        Spacer(modifier = Modifier.height(48.dp))
         // Identity thread: the app's dome mark on every page (large on page 1).
         Icon(
             painter = painterResource(R.drawable.ic_app_logo),
@@ -361,7 +368,12 @@ private fun EditorScene() {
             modifier = Modifier.padding(vertical = 13.dp),
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
             SceneChip(text = stringResource(R.string.onboarding_scene_chip_naat), selected = true)
             SceneChip(text = stringResource(R.string.onboarding_scene_chip_hamd), selected = false)
             SceneChip(text = stringResource(R.string.onboarding_scene_chip_manqabat), selected = false)
@@ -443,23 +455,21 @@ private fun ReaderScene() {
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp)
         ) {
             ScenePill(text = "1.0x")
-            Spacer(modifier = Modifier.width(14.dp))
             Icon(
                 imageVector = Icons.Default.Replay10,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
-            Spacer(modifier = Modifier.width(14.dp))
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.onBackground),
                 contentAlignment = Alignment.Center
@@ -468,17 +478,15 @@ private fun ReaderScene() {
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
             Icon(
                 imageVector = Icons.Default.Forward10,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
-            Spacer(modifier = Modifier.width(14.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -487,7 +495,7 @@ private fun ReaderScene() {
                         MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                         RoundedCornerShape(8.dp)
                     )
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Bedtime,

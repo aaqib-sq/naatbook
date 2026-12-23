@@ -76,8 +76,8 @@ import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.data.NaatSummary
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
-import com.aistudio.mynaatnotebook.ui.theme.SearchHighlightBlue
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
+import com.aistudio.mynaatnotebook.ui.theme.searchHighlightColor
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
 import com.aistudio.mynaatnotebook.viewmodel.normalizeSearchText
@@ -289,14 +289,13 @@ fun LibraryScreen(
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
+                val searchHint = stringResource(R.string.library_search_hint)
                 Text(
-                    text = stringResource(R.string.library_search_hint),
+                    text = searchHint,
                     color = secondaryTextColor(),
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        lineHeight = 20.sp,
-                        // The hint is always Urdu — always Nastaliq, and
-                        // never letter-tracked (tracking breaks joining).
-                        fontFamily = NastaliqFamily,
+                        lineHeight = if (usesArabicScript(searchHint)) 24.sp else 20.sp,
+                        fontFamily = if (usesArabicScript(searchHint)) NastaliqFamily else FontFamily.Default,
                         letterSpacing = 0.sp
                     ),
                     maxLines = 1,
@@ -564,7 +563,7 @@ fun LibraryScreen(
                                 TextButton(onClick = { confirmDiscardDraft = true }) {
                                     Text(
                                         stringResource(R.string.common_discard),
-                                        color = HighContrastRed
+                                        color = destructiveTextColor()
                                     )
                                 }
                                 if (confirmDiscardDraft) {
@@ -579,7 +578,7 @@ fun LibraryScreen(
                                             }) {
                                                 Text(
                                                     stringResource(R.string.common_discard),
-                                                    color = HighContrastRed
+                                                    color = destructiveTextColor()
                                                 )
                                             }
                                         },
@@ -984,7 +983,7 @@ fun LibraryScreen(
                     Icon(
                         imageVector = Icons.Default.Favorite,
                         contentDescription = null,
-                        tint = HighContrastRed,
+                        tint = destructiveTextColor(),
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
@@ -1138,7 +1137,7 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.library_deleting))
                     } else {
-                        Text(stringResource(R.string.common_delete), color = HighContrastRed)
+                        Text(stringResource(R.string.common_delete), color = destructiveTextColor())
                     }
                 }
             },
@@ -1203,12 +1202,13 @@ fun FolderSleekCard(
     )
     val displayCount = if (count == 1) countText else countText.uppercase()
 
+    val raisedTile = raisedTileColor()
     Card(
         modifier = modifier
             .aspectRatio(1.585f)
+            .pressScale(folderInteraction)
             .clip(cardShape)
             .flatBorder(cardShape)
-            .pressScale(folderInteraction)
             .clickable(
                 interactionSource = folderInteraction,
                 indication = ripple()
@@ -1262,7 +1262,7 @@ fun FolderSleekCard(
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            letterSpacing = 1.0.sp,
+                            letterSpacing = if (usesArabicScript(displayCount)) 0.sp else 1.0.sp,
                             color = secondaryTextColor()
                         )
                     )
@@ -1271,27 +1271,14 @@ fun FolderSleekCard(
                 // Icon disc + gradient icon (reference, measured
                 // 2026-10-28): the icon spans ~51% of the card height
                 // (ours was ~32%), and it carries a vertical gradient —
-                // bright at the top, dissolving into the card toward the
+                // bright at the top, dissolving into the disc toward the
                 // bottom — so the name stays the hero and the icon sits
-                // behind it (reference text ~96% white, icon mean ~61%).
-                // SrcIn replaces the icon's color with the gradient inside
-                // the icon's own alpha mask: shape and disc untouched.
-                // The old flat 85% tint read as equal to the text; the
-                // gradient + bigger size restore the reference hierarchy.
-                // CORRECTION 2026-10-28: SrcIn WITHOUT an offscreen layer
-                // composites against the whole opaque card beneath, so
-                // every icon rendered as a solid gradient rectangle on
-                // device. The graphicsLayer below isolates the glyph, so
-                // the gradient fills the glyph alone. Disc 60dp (not 64dp)
-                // plus tighter row padding: at 64dp the names truncated
-                // ("Manqa...", "My Kal...") on a phone-width card.
+                // behind it.
                 Box(
                     modifier = Modifier
                         .size(60.dp)
                         .clip(CircleShape)
-                        // Raised disc, not a sunk alpha wash (audit:
-                        // inverted depth made the icon tile look recessed).
-                        .background(raisedTileColor())
+                        .background(raisedTile)
                         .flatBorder(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1301,9 +1288,6 @@ fun FolderSleekCard(
                         tint = iconTop,
                         modifier = Modifier
                             .size(54.dp)
-                            // Offscreen layer is MANDATORY for SrcIn (see
-                            // the correction note above): without it the
-                            // gradient rectangle covers the whole box.
                             .graphicsLayer {
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
@@ -1311,7 +1295,7 @@ fun FolderSleekCard(
                                 val gradient = Brush.verticalGradient(
                                     colors = listOf(
                                         iconTop,
-                                        cardBg
+                                        raisedTile
                                     ),
                                     startY = 0f,
                                     endY = size.height
@@ -1342,10 +1326,10 @@ fun FolderSleekCard(
 /**
  * Compact card for the Recents strip at the top of the home screen. A tap
  * opens the reader; favorite/edit/delete stay in the folder lists, where
- * the full rows live. Plain solid fill with a flat outline, like the
- * folder cards: the old glass sheen gradient was removed at the owner's
- * order (2026-12-21, glass only on the search bar). Playing state keeps
- * the solid white border.
+ * the full rows live. Keeps a subtle vertical sheen gradient by owner
+ * decision (2026-12-21) so Recents stand apart from folder cards — the
+ * one intentional exception alongside the search bar's glass border.
+ * Playing state keeps the solid white border.
  *
  * The title is the hero (big, bold, centered): the card's job is to let the
  * user spot the naat and tap it. The poet line was removed by user order.
@@ -1360,11 +1344,8 @@ fun RecentNaatCard(
 ) {
     val cardBorder = if (isPlaying) MaterialTheme.colorScheme.onBackground
                      else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f)
-    // Sheen effect restored exactly as on main (owner order 2026-12-21):
+    // Sheen effect intentionally kept (owner order 2026-12-21):
     // light catching the top of the card, fading downward.
-    // onBackground-based alphas keep it monochrome in both themes, and
-    // it still reads on the dark-grey experiment ground (near-black
-    // card, white 13% -> 3% wash), so no value adjustment was needed.
     val glassBrush = Brush.verticalGradient(
         listOf(
             MaterialTheme.colorScheme.onBackground.copy(alpha = 0.13f),
@@ -1377,6 +1358,7 @@ fun RecentNaatCard(
         modifier = modifier
             .width(210.dp)
             .height(124.dp)
+            .pressScale(recentInteraction)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (isPlaying) {
@@ -1385,7 +1367,6 @@ fun RecentNaatCard(
                     Modifier.flatBorder(RoundedCornerShape(16.dp))
                 }
             )
-            .pressScale(recentInteraction)
             .clickable(
                 interactionSource = recentInteraction,
                 indication = ripple()
@@ -1408,13 +1389,16 @@ fun RecentNaatCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val audioTypes = setOf(naat.audioType, naat.secondaryAudioType)
-                Icon(
-                    imageVector = if ("recorded" in audioTypes) Icons.Default.Mic else Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = secondaryTextColor(),
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
+                val hasAudio = "recorded" in audioTypes || "local_file" in audioTypes
+                if (hasAudio) {
+                    Icon(
+                        imageVector = if ("recorded" in audioTypes) Icons.Default.Mic else Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = secondaryTextColor(),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
                 val categoryName = stringResource(CategoryDisplay.displayNameRes(naat.category))
                 Text(
                     // Category names localize into Urdu — shown as-is, never
@@ -1650,11 +1634,12 @@ fun NaatRowItem(
     // shows the matching lyrics line (same small size as the poet)
     // instead of the poet, with the searched word highlighted. The
     // card stays two lines either way.
+    val matchHighlight = searchHighlightColor()
     val titleRange = remember(searchQuery, naat.title) {
         if (searchQuery.isNotBlank()) findFoldedMatchRange(naat.title, searchQuery) else null
     }
-    val titleText = remember(searchQuery, naat.title, titleRange) {
-        highlightedText(naat.title, titleRange, SearchHighlightBlue)
+    val titleText = remember(searchQuery, naat.title, titleRange, matchHighlight) {
+        highlightedText(naat.title, titleRange, matchHighlight)
     }
     val lyricsSnippetText = remember(searchQuery, naat.lyrics, titleRange) {
         if (searchQuery.isNotBlank() && titleRange == null) {
@@ -1670,6 +1655,7 @@ fun NaatRowItem(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .pressScale(rowInteraction, pressedScale = 0.985f)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (isPlaying) {
@@ -1678,7 +1664,6 @@ fun NaatRowItem(
                     Modifier.flatBorder(RoundedCornerShape(16.dp))
                 }
             )
-            .pressScale(rowInteraction, pressedScale = 0.985f)
             .combinedClickable(
                 interactionSource = rowInteraction,
                 indication = ripple(),
@@ -1754,7 +1739,7 @@ fun NaatRowItem(
                         text = highlightedText(
                             lyricsSnippetText.first,
                             lyricsSnippetText.second,
-                            SearchHighlightBlue
+                            matchHighlight
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = secondaryTextColor(),
@@ -1819,7 +1804,7 @@ fun NaatRowItem(
                                 Icon(
                                     if (naat.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = if (naat.isFavorite) HighContrastRed else MaterialTheme.colorScheme.onBackground
+                                    tint = if (naat.isFavorite) destructiveTextColor() else MaterialTheme.colorScheme.onBackground
                                 )
                             },
                             onClick = { menuOpen = false; Haptics.favoriteTick(context); onFavoriteClick() }
@@ -1836,14 +1821,14 @@ fun NaatRowItem(
                             text = {
                                 Text(
                                     stringResource(R.string.library_delete_cd),
-                                    color = HighContrastRed
+                                    color = destructiveTextColor()
                                 )
                             },
                             leadingIcon = {
                                 Icon(
                                     Icons.Default.Delete,
                                     contentDescription = null,
-                                    tint = HighContrastRed
+                                    tint = destructiveTextColor()
                                 )
                             },
                             onClick = { menuOpen = false; onDeleteClick() }
@@ -1897,7 +1882,9 @@ private fun SearchResultsContent(
                 .togetherWith(fadeOut(animationSpec = tween(160)))
         },
         label = "search_state",
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
     ) { state ->
         when (state) {
             0 -> Box(

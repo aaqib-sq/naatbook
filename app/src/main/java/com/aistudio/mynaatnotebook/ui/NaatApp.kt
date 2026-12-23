@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
@@ -80,7 +81,7 @@ import com.aistudio.mynaatnotebook.ui.settings.PrivacyPolicyScreen
 import com.aistudio.mynaatnotebook.ui.settings.SettingsScreen
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
 import kotlinx.coroutines.flow.collectLatest
 import com.aistudio.mynaatnotebook.ui.lock.LockScreen
 import com.aistudio.mynaatnotebook.viewmodel.BackupViewModel
@@ -416,10 +417,12 @@ fun NaatApp(
                             shrinkVertically(tween(220)) + fadeOut(tween(160))
                         }
                         Column(
-                            modifier = Modifier.padding(
-                                start = 16.dp, end = 16.dp,
-                                top = chromeTopPad, bottom = chromeBottomPad
-                            )
+                            modifier = Modifier
+                                .navigationBarsPadding()
+                                .padding(
+                                    start = 16.dp, end = 16.dp,
+                                    top = chromeTopPad, bottom = chromeBottomPad
+                                )
                         ) {
                             AnimatedVisibility(
                                 visible = showMiniPlayer,
@@ -650,7 +653,7 @@ fun NaatApp(
                                 ) {
                                     Text(
                                         stringResource(R.string.common_discard),
-                                        color = HighContrastRed
+                                        color = destructiveTextColor()
                                     )
                                 }
                                 TextButton(onClick = { showDiscardConfirmation = false }) {

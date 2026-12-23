@@ -18,8 +18,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
@@ -55,12 +58,13 @@ fun NonDismissibleEditorSheet(
 ) {
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.isImeVisible
-    // Slide up on open, slide down on close, scrim fades with it
-    // (jerk audit 2026-12-21: the sheet teleported). The caller keeps
-    // this composed through the exit; reduced motion = fade only.
+    // Slide up on open, slide down on close, scrim fades with it.
+    // Starting from false ensures the sheet slides in smoothly on first composition (B24).
     val reducedMotion = rememberReducedMotion()
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
     val progress by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
+        targetValue = if (visible && entered) 1f else 0f,
         animationSpec = tween(durationMillis = if (reducedMotion) 60 else 260),
         label = "editor_sheet"
     )
@@ -85,15 +89,19 @@ fun NonDismissibleEditorSheet(
             .testTag("editor_sheet_overlay")
     ) {
         // This is a sibling beneath the sheet surface, so it consumes outside taps
-        // without receiving events intended for editor controls. It never closes.
+        // while visible without trapping clicks during exit animation (B57).
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f * progress))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
+                .then(
+                    if (visible) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else Modifier
                 )
                 .clearAndSetSemantics { }
                 .testTag("editor_sheet_scrim")

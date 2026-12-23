@@ -1,5 +1,8 @@
 package com.aistudio.mynaatnotebook.ui.components
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,8 +14,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -39,22 +45,42 @@ import androidx.compose.ui.unit.dp
  * its gradient edge via [searchGlassBorder], values unchanged.
  */
 
-/** True when the system animator duration scale is 0 (animations off). */
+private fun readReducedMotion(context: android.content.Context): Boolean = try {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f
+    ) == 0f
+} catch (_: Exception) {
+    false
+}
+
+/** True when the system animator duration scale is 0; updates live when toggled (B64). */
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        try {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        } catch (_: Exception) {
-            false
+    var reduced by remember(context) { mutableStateOf(readReducedMotion(context)) }
+    DisposableEffect(context) {
+        val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = readReducedMotion(context)
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(uri, false, observer)
+        }
+        onDispose {
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
         }
     }
+    return reduced
 }
+
+/** Shared selected-row wash: 16% on dark cards, 8% on light cards (I16). */
+@Composable
+fun selectedRowAlpha(): Float =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.16f else 0.08f
 
 /**
  * Spring shrink while pressed. Pair with

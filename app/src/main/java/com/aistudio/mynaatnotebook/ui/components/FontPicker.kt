@@ -143,10 +143,8 @@ fun FontPickerDialog(
             val searching = searchVisible && fontQuery.isNotBlank()
             val query = fontQuery.trim()
 
-            val visibleBuiltins = if (searching) {
-                emptyList()
-            } else {
-                FontScriptDetector.builtinKeysFor(selectedCategory, builtinKeys)
+            val visibleBuiltins = FontScriptDetector.builtinKeysFor(selectedCategory, builtinKeys).filter { key ->
+                !searching || fontChoiceLabel(key, customFonts).contains(query, ignoreCase = true)
             }
             val visibleCustomFonts = customFonts.filter { font ->
                 val matchesCategory = selectedCategory == FontCategory.ALL ||
@@ -154,7 +152,10 @@ fun FontPickerDialog(
                 val matchesQuery = !searching || font.name.contains(query, ignoreCase = true)
                 matchesCategory && matchesQuery
             }
-            val showLeadChoices = !searching && selectedCategory == FontCategory.ALL && leadChoices.isNotEmpty()
+            val visibleLeadChoices = if (selectedCategory == FontCategory.ALL) {
+                leadChoices.filter { !searching || it.label.contains(query, ignoreCase = true) }
+            } else emptyList()
+            val showLeadChoices = visibleLeadChoices.isNotEmpty()
             val importAction = onImport
             val reducedMotion = rememberReducedMotion()
 
@@ -334,7 +335,7 @@ fun FontPickerDialog(
                         .heightIn(max = 340.dp)
                 ) {
                     if (showLeadChoices) {
-                        items(leadChoices, key = { "lead_${it.choiceKey}" }) { lead ->
+                        items(visibleLeadChoices, key = { "lead_${it.choiceKey}" }) { lead ->
                             FontPickerRow(
                                 label = lead.label,
                                 sample = lead.sample,
@@ -388,7 +389,7 @@ fun FontPickerDialog(
                             modifier = Modifier.animateItem()
                         )
                     }
-                    if (searching && visibleCustomFonts.isEmpty()) {
+                    if (searching && visibleCustomFonts.isEmpty() && visibleBuiltins.isEmpty() && !showLeadChoices) {
                         item(key = "search_none") {
                             Column(
                                 modifier = Modifier
@@ -455,9 +456,7 @@ fun FontPickerRow(
             // Selected row highlighted as a whole, not only by its check.
             .background(
                 if (selected) {
-                    MaterialTheme.colorScheme.onBackground.copy(
-                        alpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.16f else 0.08f
-                    )
+                    MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
                 } else {
                     Color.Transparent
                 }

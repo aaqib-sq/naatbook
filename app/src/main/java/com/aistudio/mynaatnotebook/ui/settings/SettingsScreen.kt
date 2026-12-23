@@ -74,11 +74,12 @@ import com.aistudio.mynaatnotebook.ui.components.EffectSwitch
 import com.aistudio.mynaatnotebook.ui.components.FontPickerDialog
 import com.aistudio.mynaatnotebook.ui.components.flatBorder
 import com.aistudio.mynaatnotebook.ui.components.raisedTileColor
+import com.aistudio.mynaatnotebook.ui.components.selectedRowAlpha
 import com.aistudio.mynaatnotebook.ui.components.fontChoiceLabel
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.reader.ThinSeekBar
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.data.CustomFontStore
 import com.aistudio.mynaatnotebook.data.drive.driveBackupEntryCount
@@ -394,7 +395,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveTextColor()
                                 )
                             }
                         }
@@ -427,7 +428,7 @@ fun SettingsScreen(
                                     Text(
                                         stringResource(texts.first),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (mode == ImportMode.REPLACE) HighContrastRed
+                                        color = if (mode == ImportMode.REPLACE) destructiveTextColor()
                                                 else MaterialTheme.colorScheme.onBackground
                                     )
                                     Text(
@@ -493,7 +494,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveTextColor()
                                 )
                             }
                         }
@@ -509,7 +510,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             stringResource(R.string.settings_import_replace_confirm),
-                            color = HighContrastRed
+                            color = destructiveTextColor()
                         )
                     }
                 },
@@ -665,7 +666,7 @@ fun SettingsScreen(
                 ) {
                     Text(
                         stringResource(R.string.settings_clear_data_confirm),
-                        color = HighContrastRed
+                        color = destructiveTextColor()
                     )
                 }
             },
@@ -1372,7 +1373,11 @@ fun SettingsScreen(
                 onDismissRequest = { driveViewModel.dismissRestoreChoices() },
                 title = { Text(stringResource(R.string.drive_restore_choose_title)) },
                 text = {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         choices.forEach { info ->
                             val dateText = info.createdAtMs?.let { ms ->
                                 java.text.SimpleDateFormat(
@@ -2160,12 +2165,3 @@ private fun PinSetupDialog(
         modifier = Modifier.testTag("lock_pin_dialog")
     )
 }
-
-/**
- * Selected-row wash: on the near-black dark cards the old 8% white
- * barely separated from the card (owner device report 2026-12-21),
- * so dark gets a clear 16% step; light keeps its settled 8%.
- */
-@Composable
-private fun selectedRowAlpha(): Float =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.16f else 0.08f

@@ -21,15 +21,35 @@ import androidx.compose.ui.graphics.Color
  * failed WCAG AA small-text contrast on white).
  */
 private val LocalSecondaryText = staticCompositionLocalOf { HighContrastGray }
+private val LocalDestructiveText = staticCompositionLocalOf { HighContrastRed }
+private val LocalSearchHighlight = staticCompositionLocalOf { SearchHighlightBlueDark }
 
 @Composable
 fun secondaryTextColor(): Color = LocalSecondaryText.current
 
+@Composable
+fun destructiveTextColor(): Color = LocalDestructiveText.current
+
+@Composable
+fun searchHighlightColor(): Color = LocalSearchHighlight.current
+
 private val DarkColorScheme = darkColorScheme(
     primary = DarkText,
     onPrimary = DarkBg,
+    primaryContainer = DarkContainerHighest,
+    onPrimaryContainer = DarkText,
     secondary = DarkAccent,
     onSecondary = DarkBg,
+    secondaryContainer = DarkContainerHighest,
+    onSecondaryContainer = DarkText,
+    tertiary = DarkAccent,
+    onTertiary = DarkBg,
+    tertiaryContainer = DarkContainerHighest,
+    onTertiaryContainer = DarkText,
+    error = HighContrastRed,
+    onError = DarkBg,
+    errorContainer = DarkContainerHigh,
+    onErrorContainer = HighContrastRed,
     background = DarkBg,
     onBackground = DarkText,
     surface = DarkBg,
@@ -44,9 +64,11 @@ private val DarkColorScheme = darkColorScheme(
     // Audit 04 H1/M1/M2: pin every tonal role Material3 would otherwise
     // fill with its purple-grey defaults (dialogs = surfaceContainerHigh,
     // menus = surfaceContainer, snackbar/hint = inverseSurface).
+    // surfaceContainer uses DarkContainerHigh (#090909) so GrowMenu separates
+    // clearly from #0E0E0E cards (I2).
     surfaceContainerLowest = DarkContainerLowest,
     surfaceContainerLow = DarkContainerLow,
-    surfaceContainer = DarkSurface,
+    surfaceContainer = DarkContainerHigh,
     surfaceContainerHigh = DarkContainerHigh,
     surfaceContainerHighest = DarkContainerHighest,
     surfaceDim = DarkDim,
@@ -59,8 +81,20 @@ private val DarkColorScheme = darkColorScheme(
 private val LightColorScheme = lightColorScheme(
     primary = LightText,
     onPrimary = LightBg,
+    primaryContainer = LightContainerHigh,
+    onPrimaryContainer = LightText,
     secondary = LightAccent,
     onSecondary = LightBg,
+    secondaryContainer = LightContainerHigh,
+    onSecondaryContainer = LightText,
+    tertiary = LightAccent,
+    onTertiary = LightBg,
+    tertiaryContainer = LightContainerHigh,
+    onTertiaryContainer = LightText,
+    error = HighContrastRedLight,
+    onError = LightBg,
+    errorContainer = LightContainerHigh,
+    onErrorContainer = HighContrastRedLight,
     background = LightBg,
     onBackground = LightText,
     surface = LightBg,
@@ -68,6 +102,7 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = LightSurface,
     onSurfaceVariant = LightAccent,
     outline = LightBorder,
+    outlineVariant = LightBorderVariant,
     surfaceTint = LightBg,
     // Audit 04 H1/M1/M2: same pinning as the dark scheme — neutral greys
     // only, so dialogs, menus and the snackbar stay monochrome.
@@ -115,9 +150,21 @@ fun MyApplicationTheme(
         animationSpec = tween(durationMillis = 260),
         label = "secondary_text"
     )
+    val destructiveText by animateColorAsState(
+        targetValue = if (darkTheme) HighContrastRed else HighContrastRedLight,
+        animationSpec = tween(durationMillis = 260),
+        label = "destructive_text"
+    )
+    val searchHighlight by animateColorAsState(
+        targetValue = if (darkTheme) SearchHighlightBlueDark else SearchHighlightBlueLight,
+        animationSpec = tween(durationMillis = 260),
+        label = "search_highlight"
+    )
 
     CompositionLocalProvider(
-        LocalSecondaryText provides secondaryText
+        LocalSecondaryText provides secondaryText,
+        LocalDestructiveText provides destructiveText,
+        LocalSearchHighlight provides searchHighlight
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -143,8 +190,20 @@ private fun animatedColorScheme(target: ColorScheme): ColorScheme {
     return target.copy(
         primary = role(target.primary, "primary"),
         onPrimary = role(target.onPrimary, "onPrimary"),
+        primaryContainer = role(target.primaryContainer, "primaryContainer"),
+        onPrimaryContainer = role(target.onPrimaryContainer, "onPrimaryContainer"),
         secondary = role(target.secondary, "secondary"),
         onSecondary = role(target.onSecondary, "onSecondary"),
+        secondaryContainer = role(target.secondaryContainer, "secondaryContainer"),
+        onSecondaryContainer = role(target.onSecondaryContainer, "onSecondaryContainer"),
+        tertiary = role(target.tertiary, "tertiary"),
+        onTertiary = role(target.onTertiary, "onTertiary"),
+        tertiaryContainer = role(target.tertiaryContainer, "tertiaryContainer"),
+        onTertiaryContainer = role(target.onTertiaryContainer, "onTertiaryContainer"),
+        error = role(target.error, "error"),
+        onError = role(target.onError, "onError"),
+        errorContainer = role(target.errorContainer, "errorContainer"),
+        onErrorContainer = role(target.onErrorContainer, "onErrorContainer"),
         background = role(target.background, "background"),
         onBackground = role(target.onBackground, "onBackground"),
         surface = role(target.surface, "surface"),

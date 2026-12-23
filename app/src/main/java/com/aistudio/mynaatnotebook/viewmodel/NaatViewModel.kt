@@ -289,7 +289,6 @@ class NaatViewModel @Inject constructor(
         _searchMode.value = false
         _searchQuery.value = ""
         _searchWholeLibrary.value = false
-        _searchMode.value = false
     }
 
     private val _searchWholeLibrary = MutableStateFlow(false)
@@ -307,6 +306,7 @@ class NaatViewModel @Inject constructor(
 
     /** Returns the Library tab to its root view: no folder, no filter, no search text. */
     fun resetLibraryToHome() {
+        _searchMode.value = false
         _selectedFolder.value = null
         _showFavoritesOnly.value = false
         _searchQuery.value = ""

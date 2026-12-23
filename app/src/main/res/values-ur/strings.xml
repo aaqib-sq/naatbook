@@ -66,7 +66,7 @@
     <string name="settings_font_category_urdu">اردو</string>
     <string name="settings_font_category_hindi">ہندی</string>
     <string name="settings_font_category_english">انگریزی</string>
-    <string name="settings_font_category_empty">ابھی کوئی %1$s فونٹ نہیں ہے۔ شامل کرنے کے لیے اوپر «+ فونٹ درآمد کریں» دبائیں۔</string>
+    <string name="settings_font_category_empty">ابھی کوئی %1$s فونٹ نہیں ہے۔ شامل کرنے کے لیے اوپر «فونٹ درآمد کریں» دبائیں۔</string>
     <string name="settings_font_category_empty_no_import">ابھی کوئی %1$s فونٹ نہیں ہے۔</string>
     <string name="settings_font_delete_cd">فونٹ %1$s حذف کریں</string>
     <string name="settings_font_delete_title">یہ فونٹ حذف کریں؟</string>

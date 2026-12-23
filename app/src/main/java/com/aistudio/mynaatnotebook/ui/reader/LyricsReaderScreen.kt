@@ -145,7 +145,10 @@ import com.aistudio.mynaatnotebook.ui.components.floatingChrome
 import com.aistudio.mynaatnotebook.ui.components.formatTime
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
 import com.aistudio.mynaatnotebook.viewmodel.SettingsViewModel
@@ -358,16 +361,37 @@ fun LyricsReaderScreen(
     val immersiveTopPx = safeTopPx + with(density) { 24.dp.toPx() }.toInt()
     val targetTopPaddingPx = if (immersive) immersiveTopPx else topChromeHeightPx
     val targetBottomPaddingPx = if (immersive) 0 else bottomChromeHeightPx
-    val animatedTopPaddingPx by animateIntAsState(
-        targetValue = targetTopPaddingPx,
-        animationSpec = tween(durationMillis = 300),
-        label = "readerTopPadding"
-    )
-    val animatedBottomPaddingPx by animateIntAsState(
-        targetValue = targetBottomPaddingPx,
-        animationSpec = tween(durationMillis = 300),
-        label = "readerBottomPadding"
-    )
+    val reducedMotion = rememberReducedMotion()
+    val topPaddingAnim = remember { androidx.compose.animation.core.Animatable(targetTopPaddingPx.toFloat()) }
+    var topSnappedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(hasMeasuredTopChrome, targetTopPaddingPx, reducedMotion) {
+        if (!hasMeasuredTopChrome) {
+            topPaddingAnim.snapTo(targetTopPaddingPx.toFloat())
+        } else if (!topSnappedOnce) {
+            topPaddingAnim.snapTo(targetTopPaddingPx.toFloat())
+            topSnappedOnce = true
+        } else if (reducedMotion) {
+            topPaddingAnim.snapTo(targetTopPaddingPx.toFloat())
+        } else {
+            topPaddingAnim.animateTo(targetTopPaddingPx.toFloat(), tween(durationMillis = 300))
+        }
+    }
+    val bottomPaddingAnim = remember { androidx.compose.animation.core.Animatable(targetBottomPaddingPx.toFloat()) }
+    var bottomSnappedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(hasMeasuredBottomChrome, targetBottomPaddingPx, reducedMotion) {
+        if (!hasMeasuredBottomChrome) {
+            bottomPaddingAnim.snapTo(targetBottomPaddingPx.toFloat())
+        } else if (!bottomSnappedOnce) {
+            bottomPaddingAnim.snapTo(targetBottomPaddingPx.toFloat())
+            bottomSnappedOnce = true
+        } else if (reducedMotion) {
+            bottomPaddingAnim.snapTo(targetBottomPaddingPx.toFloat())
+        } else {
+            bottomPaddingAnim.animateTo(targetBottomPaddingPx.toFloat(), tween(durationMillis = 300))
+        }
+    }
+    val animatedTopPaddingPx = topPaddingAnim.value.roundToInt()
+    val animatedBottomPaddingPx = bottomPaddingAnim.value.roundToInt()
     var lastAnimatedTopPx by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(Unit) {
         snapshotFlow { animatedTopPaddingPx }.collect { current ->
@@ -380,8 +404,6 @@ fun LyricsReaderScreen(
             }
         }
     }
-    // Until the top chrome has been measured once, snap to the target so
-    // the first composition never glides in from a zero padding.
     val topContentPaddingPx = if (hasMeasuredTopChrome) animatedTopPaddingPx else targetTopPaddingPx
     val bottomContentPaddingPx =
         if (hasMeasuredBottomChrome) animatedBottomPaddingPx else targetBottomPaddingPx
@@ -782,7 +804,7 @@ private fun ReaderTopBar(
                             Icon(
                                 if (naat.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = null,
-                                tint = if (naat.isFavorite) HighContrastRed else MaterialTheme.colorScheme.onBackground
+                                tint = if (naat.isFavorite) destructiveTextColor() else MaterialTheme.colorScheme.onBackground
                             )
                         },
                         onClick = { overflowOpen = false; Haptics.favoriteTick(readerContext); onToggleFavorite() },
@@ -873,7 +895,8 @@ fun ThinSeekBar(
     onFractionChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     stepCount: Int = 0,
-    thumbOnlyDrag: Boolean = false
+    thumbOnlyDrag: Boolean = false,
+    enabled: Boolean = true
 ) {
     var widthPx by remember { mutableIntStateOf(0) }
     var held by remember { mutableStateOf(false) }
@@ -881,9 +904,6 @@ fun ThinSeekBar(
     val clamped = fraction.coerceIn(0f, 1f)
     val active = MaterialTheme.colorScheme.onBackground
     val context = LocalContext.current
-    // Latest callback inside the long-lived gesture detector: the old
-    // pointerInput(Unit) kept the first lambda, so a seek could use a
-    // stale duration.
     val currentOnFractionChange by rememberUpdatedState(onFractionChange)
     val currentFraction by rememberUpdatedState(clamped)
     val reducedMotion = rememberReducedMotion()
@@ -908,8 +928,23 @@ fun ThinSeekBar(
     Box(
         modifier = modifier
             .height(48.dp)
+            .alpha(if (enabled) 1f else 0.38f)
             .onSizeChanged { widthPx = it.width }
-            .pointerInput(stepCount, thumbOnlyDrag) {
+            .semantics {
+                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(
+                    current = clamped,
+                    range = 0f..1f,
+                    steps = if (stepCount > 1) stepCount - 1 else 0
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        currentOnFractionChange(target.coerceIn(0f, 1f))
+                        true
+                    }
+                }
+            }
+            .pointerInput(stepCount, thumbOnlyDrag, enabled) {
+                if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (widthPx <= 0) return@awaitEachGesture

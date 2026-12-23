@@ -66,7 +66,7 @@
     <string name="settings_font_category_urdu">Urdu</string>
     <string name="settings_font_category_hindi">Hindi</string>
     <string name="settings_font_category_english">English</string>
-    <string name="settings_font_category_empty">No %1$s fonts yet. Tap + Import font above to add one.</string>
+    <string name="settings_font_category_empty">No %1$s fonts yet. Tap Import font above to add one.</string>
     <string name="settings_font_category_empty_no_import">No %1$s fonts yet.</string>
     <string name="settings_font_delete_cd">Delete font %1$s</string>
     <string name="settings_font_delete_title">Delete this font?</string>

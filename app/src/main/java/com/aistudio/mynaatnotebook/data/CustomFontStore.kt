@@ -435,7 +435,7 @@ class CustomFontStore @Inject constructor(
                             if (count < 0) break
                             total += count
                             if (total > MAX_ZIP_BYTES) {
-                                throw FontImportException(R.string.settings_font_error_too_large)
+                                throw FontImportException(R.string.settings_font_zip_failed)
                             }
                             output.write(buffer, 0, count)
                         }

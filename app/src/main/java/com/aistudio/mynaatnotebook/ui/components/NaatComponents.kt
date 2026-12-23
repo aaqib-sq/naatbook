@@ -242,7 +242,7 @@ private fun BottomBarTab(
             Icon(
                 imageVector = icon,
                 contentDescription = label.lowercase().replaceFirstChar { it.titlecase() },
-                tint = if (selected) foreground else foreground.copy(alpha = 0.55f),
+                tint = if (selected) foreground else foreground.copy(alpha = 0.65f),
                 modifier = Modifier.size(24.dp)
             )
         }
@@ -250,7 +250,7 @@ private fun BottomBarTab(
             text = label,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) foreground else foreground.copy(alpha = 0.55f)
+            color = if (selected) foreground else foreground.copy(alpha = 0.65f)
         )
     }
 }

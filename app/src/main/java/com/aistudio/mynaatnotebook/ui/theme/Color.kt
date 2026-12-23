@@ -7,7 +7,8 @@ val LightBg = Color(0xFFFFFFFF)
 val LightText = Color(0xFF000000)
 val LightAccent = Color(0xFF121212)
 val LightSurface = Color(0xFFF4F4F4)
-val LightBorder = Color(0xFFD9D9D9)
+val LightBorder = Color(0xFFB5B5B5)
+val LightBorderVariant = Color(0xFFD0D0D0)
 
 // Container steps (audit 04): Material3's default surfaceContainer* and
 // inverseSurface roles carry a purple/warm-grey tint that broke the
@@ -46,13 +47,17 @@ val DarkBorderVariant = Color(0xFF333333)
 val DarkContainerLowest = Color(0xFF060606)
 val DarkDim = Color(0xFF171717)
 
-// Favorite tint and highlight
+// Favorite tint and destructive red (same red hue; darker step on light
+// surfaces so text/icons pass WCAG AA contrast — B13).
 val HighContrastRed = Color(0xFFFF3B30)
+val HighContrastRedLight = Color(0xFFC60013)
 
-// Search highlight (owner-chosen 2026-11-12): Brandeis Blue #0074FF.
-// The exact searched span in a title / lyrics snippet is drawn in this
-// blue, in both themes. It is the only non-monochrome colour in the app.
+// Search highlight (owner-chosen 2026-11-12): Brandeis Blue hue.
+// Slightly deeper on light (#005AD1, 5.6:1 on #F4F4F4) and brighter on dark
+// (#3D94FF, 5.5:1 on #1E1E1E) so matches stay AA-legible in both themes (B13).
 val SearchHighlightBlue = Color(0xFF0074FF)
+val SearchHighlightBlueLight = Color(0xFF005AD1)
+val SearchHighlightBlueDark = Color(0xFF3D94FF)
 
 // Secondary text: theme-aware. The single dark value (#8E8E93) passed on
 // black but failed AA on white, so light theme gets a darker step while
