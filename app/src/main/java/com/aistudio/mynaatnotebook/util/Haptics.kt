@@ -5,15 +5,13 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 
 /**
  * Short, deliberate haptics for the moments the owner confirmed
  * (2026-11-08): lock keypad, wrong PIN, unlock, favourite, save,
- * delete, long-press. Nothing else vibrates — every tap buzzing
- * would be noise, and the keyboard already vibrates on its own.
- *
- * A phone motor's frequency is fixed hardware; what we choose is
- * duration (ms), strength (amplitude 1-255) and pattern.
+ * delete, long-press. Respects the system touch-feedback toggle and
+ * falls back cleanly when the motor lacks amplitude control (B48).
  */
 object Haptics {
     private const val AMP_LIGHT = 80
@@ -47,6 +45,16 @@ object Haptics {
         )
     }
 
+    private fun isTouchFeedbackEnabled(context: Context): Boolean = try {
+        Settings.System.getInt(
+            context.contentResolver,
+            Settings.System.HAPTIC_FEEDBACK_ENABLED,
+            1
+        ) != 0
+    } catch (_: Exception) {
+        true
+    }
+
     private fun vibrator(context: Context): Vibrator? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
@@ -61,10 +69,12 @@ object Haptics {
 
     private fun oneShot(context: Context, ms: Long, amplitude: Int) {
         try {
+            if (!isTouchFeedbackEnabled(context)) return
             val vibrator = vibrator(context) ?: return
             if (!vibrator.hasVibrator()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitude))
+                val safeAmp = if (vibrator.hasAmplitudeControl()) amplitude else VibrationEffect.DEFAULT_AMPLITUDE
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, safeAmp))
             } else {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(ms)
@@ -76,10 +86,16 @@ object Haptics {
 
     private fun waveform(context: Context, timings: LongArray, amplitudes: IntArray) {
         try {
+            if (!isTouchFeedbackEnabled(context)) return
             val vibrator = vibrator(context) ?: return
             if (!vibrator.hasVibrator()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(timings, amplitudes, -1)
+                } else {
+                    VibrationEffect.createWaveform(timings, -1)
+                }
+                vibrator.vibrate(effect)
             } else {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(timings, -1)

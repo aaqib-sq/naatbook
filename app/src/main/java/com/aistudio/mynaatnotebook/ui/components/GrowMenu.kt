@@ -267,7 +267,7 @@ fun GrowMenuItem(
     )
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .alpha((if (enabled) 1f else 0.38f) * settle)
             .offset(y = ((1f - settle) * 4).dp)
             .clickable(enabled = enabled, onClick = onClick)

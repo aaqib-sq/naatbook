@@ -114,14 +114,16 @@ fun NaatBottomNavigation(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center
             ) {
+                val reducedMotion = rememberReducedMotion()
+                val shouldPulse = showAddPulse && !reducedMotion
                 val fabScale: Float
                 val ringScale: Float
                 val ringAlpha: Float
-                if (showAddPulse) {
+                if (shouldPulse) {
                     val pulseTransition = rememberInfiniteTransition(label = "add_pulse")
                     fabScale = pulseTransition.animateFloat(
                         initialValue = 1f,
-                        targetValue = 1.25f,
+                        targetValue = 1.15f,
                         animationSpec = infiniteRepeatable(
                             animation = tween(800, easing = FastOutSlowInEasing),
                             repeatMode = RepeatMode.Reverse
@@ -130,7 +132,7 @@ fun NaatBottomNavigation(
                     ).value
                     ringScale = pulseTransition.animateFloat(
                         initialValue = 1f,
-                        targetValue = 1.8f,
+                        targetValue = 1.55f,
                         animationSpec = infiniteRepeatable(
                             animation = tween(1200, easing = LinearOutSlowInEasing),
                             repeatMode = RepeatMode.Restart
@@ -138,7 +140,7 @@ fun NaatBottomNavigation(
                         label = "add_pulse_ring_scale"
                     ).value
                     ringAlpha = pulseTransition.animateFloat(
-                        initialValue = 0.7f,
+                        initialValue = 0.55f,
                         targetValue = 0f,
                         animationSpec = infiniteRepeatable(
                             animation = tween(1200, easing = LinearOutSlowInEasing),
@@ -151,12 +153,12 @@ fun NaatBottomNavigation(
                     ringScale = 1f
                     ringAlpha = 0f
                 }
-                if (showAddPulse) {
+                if (shouldPulse) {
                     Box(
                         modifier = Modifier
                             .size(56.dp)
                             .scale(ringScale)
-                            .clip(CircleShape)
+                            .clip(FloatingActionButtonDefaults.shape)
                             .background(foreground.copy(alpha = ringAlpha))
                     )
                 }

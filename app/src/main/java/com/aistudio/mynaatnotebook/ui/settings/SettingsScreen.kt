@@ -164,9 +164,9 @@ fun SettingsScreen(
     // App lock dialog state: PIN setup (set or change) and the
     // backup-mandatory block. Neither is saveable across process death —
     // both are transient questions, never data.
-    var showPinDialog by remember { mutableStateOf(false) }
-    var showLockBlockedDialog by remember { mutableStateOf(false) }
-    var showAutoLockDialog by remember { mutableStateOf(false) }
+    var showPinDialog by rememberSaveable { mutableStateOf(false) }
+    var showLockBlockedDialog by rememberSaveable { mutableStateOf(false) }
+    var showAutoLockDialog by rememberSaveable { mutableStateOf(false) }
     // Verifies the current PIN (change-PIN flow) without blocking the UI.
     val lockPinScope = rememberCoroutineScope()
 
@@ -1625,7 +1625,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_drive_disconnect),
                         subtitle = stringResource(R.string.settings_drive_disconnect_subtitle),
                         contentDescription = stringResource(R.string.settings_drive_disconnect),
-                        enabled = !driveSyncing,
+                        enabled = !driveSyncing && !backupWorking,
                         testTag = "drive_disconnect_btn",
                         // Pure action row: no trailing glyph (trailing grammar).
                         trailing = {},
@@ -1696,7 +1696,7 @@ fun SettingsScreen(
             shape = RoundedCornerShape(16.dp)
         ) {
             SettingsActionRow(
-                icon = Icons.Default.MenuBook,
+                icon = Icons.AutoMirrored.Filled.MenuBook,
                 title = stringResource(R.string.settings_intro_title),
                 subtitle = stringResource(R.string.settings_intro_subtitle),
                 contentDescription = stringResource(R.string.settings_intro_cd),
@@ -1727,7 +1727,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_clear_data_title),
                     subtitle = stringResource(R.string.settings_clear_data_subtitle),
                     contentDescription = stringResource(R.string.settings_clear_data_cd),
-                    enabled = !backupWorking,
+                    enabled = !backupWorking && !driveSyncing,
                     testTag = "clear_data_btn",
                     onClick = { showClearDataConfirm = true },
                     trailing = {}

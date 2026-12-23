@@ -318,32 +318,43 @@ class CustomFontStore @Inject constructor(
         }
     }
 
+    private val registryMutex = kotlinx.coroutines.sync.Mutex()
+
     /** Phase 2: move a validated pending import into private storage. */
     suspend fun commitImport(pending: PendingFontImport, name: String): CustomFont =
         withContext(Dispatchers.IO) {
-            val current = fonts.first()
-            if (current.size >= MAX_FONTS) {
-                throw FontImportException(R.string.settings_font_error_limit, listOf(MAX_FONTS))
+            registryMutex.lock()
+            var destination: File? = null
+            try {
+                val current = fonts.first()
+                if (current.size >= MAX_FONTS) {
+                    throw FontImportException(R.string.settings_font_error_limit, listOf(MAX_FONTS))
+                }
+                if (isDuplicate(pending.tempFile, current)) {
+                    pending.tempFile.delete()
+                    throw FontImportException(R.string.settings_font_error_duplicate)
+                }
+                val id = UUID.randomUUID().toString()
+                val ext = pending.tempFile.extension.lowercase()
+                val fileName = "$id.$ext"
+                val dest = File(fontsDir, fileName)
+                if (!pending.tempFile.renameTo(dest)) {
+                    pending.tempFile.copyTo(dest, overwrite = true)
+                    pending.tempFile.delete()
+                }
+                destination = dest
+                val font = CustomFont(
+                    id,
+                    uniqueName(name.trim().ifBlank { pending.suggestedName }, current),
+                    fileName
+                )
+                writeRegistry(current + font)
+                destination = null
+                font
+            } finally {
+                destination?.let { runCatching { it.delete() } }
+                registryMutex.unlock()
             }
-            if (isDuplicate(pending.tempFile, current)) {
-                pending.tempFile.delete()
-                throw FontImportException(R.string.settings_font_error_duplicate)
-            }
-            val id = UUID.randomUUID().toString()
-            val ext = pending.tempFile.extension.lowercase()
-            val fileName = "$id.$ext"
-            val destination = File(fontsDir, fileName)
-            if (!pending.tempFile.renameTo(destination)) {
-                pending.tempFile.copyTo(destination, overwrite = true)
-                pending.tempFile.delete()
-            }
-            val font = CustomFont(
-                id,
-                uniqueName(name.trim().ifBlank { pending.suggestedName }, current),
-                fileName
-            )
-            writeRegistry(current + font)
-            font
         }
 
     fun discardImport(pending: PendingFontImport) {
@@ -547,11 +558,16 @@ class CustomFontStore @Inject constructor(
 
     /** Removes a font; returns the deleted entry so callers can reset choices pointing at it. */
     suspend fun deleteFont(id: String): CustomFont? = withContext(Dispatchers.IO) {
-        val current = fonts.first()
-        val target = current.firstOrNull { it.id == id } ?: return@withContext null
-        fileFor(target).delete()
-        writeRegistry(current - target)
-        target
+        registryMutex.lock()
+        try {
+            val current = fonts.first()
+            val target = current.firstOrNull { it.id == id } ?: return@withContext null
+            writeRegistry(current - target)
+            runCatching { fileFor(target).delete() }
+            target
+        } finally {
+            registryMutex.unlock()
+        }
     }
 
     /**

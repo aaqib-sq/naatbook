@@ -105,6 +105,7 @@ import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
 import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.pressScale
 import androidx.compose.ui.text.style.TextDirection
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
 import com.aistudio.mynaatnotebook.viewmodel.EditorAttachmentDraft
@@ -513,22 +514,18 @@ private fun EntryFontRowView(
     }
 }
 
-/** The editor's grouped-section card, matching the audio card's styling. */
+/** The editor's grouped-section card, unified with app-wide 16dp opaque flatBorder cards (I3). */
 @Composable
 private fun EditorSectionCard(content: @Composable ColumnScope.() -> Unit) {
+    val cardShape = RoundedCornerShape(16.dp)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
+            .flatBorder(cardShape),
         colors = CardDefaults.cardColors(
-            // Audit 04 L5: at 20% the dark surfaceVariant (#121212) all but
-            // vanishes on the black background, leaving the card's boundary
-            // to the outline alone. Dark schemes get a stronger fill.
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-                alpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.6f else 0.2f
-            )
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
         ),
-        shape = RoundedCornerShape(8.dp)
+        shape = cardShape
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -565,7 +562,7 @@ private fun borderlessFieldColors(): TextFieldColors = TextFieldDefaults.colors(
     errorIndicatorColor = Color.Transparent
 )
 
-/** One folder choice in the editor's chip row. */
+/** One folder choice in the editor's chip row (48dp touch target, clipped ripple, pressScale). */
 @Composable
 private fun FolderChip(
     label: String,
@@ -574,14 +571,23 @@ private fun FolderChip(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .pressScale(interaction)
+            .clip(shape)
             .then(
                 if (selected) Modifier.background(MaterialTheme.colorScheme.onBackground, shape)
                 else Modifier.border(1.dp, MaterialTheme.colorScheme.outline, shape)
             )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag("folder_chip_$label"),
         contentAlignment = Alignment.Center
     ) {
@@ -722,8 +728,19 @@ private fun EditorAudioSection(viewModel: NaatViewModel) {
             )
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExistingAttachments(attachments, activeRecordingFile != null, viewModel)
-                HorizontalDivider()
+                val hasVisibleExisting = listOf(
+                    Triple(attachments.existingAudioType, attachments.existingAudioPath, false),
+                    Triple(attachments.existingSecondaryAudioType, attachments.existingSecondaryAudioPath, true)
+                ).any { (type, path, secondary) ->
+                    val removed = if (secondary) attachments.existingSecondaryAudioRemoved else attachments.existingAudioRemoved
+                    val replaced = (type == "recorded" && activeRecordingFile != null) ||
+                        (type == "local_file" && attachments.newAttachmentPath != null)
+                    type != "none" && path != null && !removed && !replaced
+                }
+                if (hasVisibleExisting) {
+                    ExistingAttachments(attachments, activeRecordingFile != null, viewModel)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                }
                 RecorderControls(
                     viewModel = viewModel,
                     onBrowseClick = { audioPicker.launch("audio/*") },

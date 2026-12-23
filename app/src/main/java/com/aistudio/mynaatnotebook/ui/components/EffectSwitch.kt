@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +70,7 @@ fun EffectSwitch(
     val reducedMotion = rememberReducedMotion()
     val currentChecked by rememberUpdatedState(checked)
     val currentOnChange by rememberUpdatedState(onCheckedChange)
+    val touchSlop = LocalViewConfiguration.current.touchSlop
     // While dragging, the knob follows the finger (0..1); otherwise it
     // springs to the checked side.
     var dragFraction by remember { mutableStateOf<Float?>(null) }
@@ -91,7 +94,7 @@ fun EffectSwitch(
         targetValue = if (checked) {
             MaterialTheme.colorScheme.onBackground
         } else {
-            MaterialTheme.colorScheme.outline
+            MaterialTheme.colorScheme.surfaceContainerHighest
         },
         animationSpec = tween(durationMillis = if (reducedMotion) 0 else 180),
         label = "switch_track"
@@ -115,7 +118,9 @@ fun EffectSwitch(
             .semantics {
                 role = Role.Switch
                 toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
-                if (enabled) {
+                if (!enabled) {
+                    disabled()
+                } else {
                     onClick {
                         Haptics.tapTick(context)
                         currentOnChange(!currentChecked)
@@ -123,18 +128,18 @@ fun EffectSwitch(
                     }
                 }
             }
-            .pointerInput(enabled) {
+            .pointerInput(enabled, touchSlop) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     dragMoved = 0f
                     var lastX = down.position.x
                     val startFraction = if (currentChecked) 1f else 0f
-                    drag(down.id) { change ->
+                    val completed = drag(down.id) { change ->
                         val dx = change.position.x - lastX
                         lastX = change.position.x
                         dragMoved += abs(dx)
-                        if (dragMoved > 6f) {
+                        if (dragMoved > touchSlop) {
                             val base = dragFraction ?: startFraction
                             dragFraction = (base + dx / travelPx).coerceIn(0f, 1f)
                         }
@@ -142,7 +147,8 @@ fun EffectSwitch(
                     }
                     val endFraction = dragFraction
                     dragFraction = null
-                    if (dragMoved <= 6f) {
+                    if (!completed) return@awaitEachGesture
+                    if (dragMoved <= touchSlop) {
                         Haptics.tapTick(context)
                         currentOnChange(!currentChecked)
                     } else if (endFraction != null) {

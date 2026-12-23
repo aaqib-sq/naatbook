@@ -323,15 +323,21 @@ fun LyricsReaderScreen(
     BackHandler(enabled = immersive) { exitImmersive() }
     ApplyImmersiveSystemBars(enabled = immersive)
 
-    // Auto-scroll loop. It continues across chrome visibility changes because the
-    // same ScrollState instance owns the lyric viewport throughout.
+    // Frame-paced auto-scroll loop (A5): smooth on 60Hz, 90Hz, and 120Hz displays.
     LaunchedEffect(autoScrollActive, scrollSpeed) {
         if (autoScrollActive) {
+            val pxPerSecond = with(density) { (50f * scrollSpeed).dp.toPx() }
+            var lastFrameNs = 0L
             while (isActive) {
-                val stepPx = with(density) { (1.5f * scrollSpeed).dp.toPx() }
-                if (!viewportPressed) scrollState.scrollBy(stepPx)
-                delay(30)
-                if (scrollState.value >= scrollState.maxValue) autoScrollActive = false
+                val frameNs = withFrameNanos { it }
+                if (lastFrameNs != 0L && !viewportPressed) {
+                    val dtSec = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    scrollState.scrollBy(pxPerSecond * dtSec)
+                }
+                lastFrameNs = frameNs
+                if (scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue) {
+                    autoScrollActive = false
+                }
             }
         }
     }
@@ -1273,21 +1279,22 @@ private fun ReaderAudioControls(
         ) {
             ThinSeekBar(
                 fraction = if (duration > 0) position.toFloat() / duration.toFloat() else 0f,
+                enabled = ownsSelected && duration > 0,
                 onFractionChange = { f ->
-                    if (duration > 0) controller.seekTo((f * duration).toInt())
+                    if (ownsSelected && duration > 0) controller.seekTo((f * duration).toInt())
                 },
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("reader_audio_seekbar")
             )
             Text(
                 "${formatTime(position)} / ${formatTime(duration)}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = secondaryTextColor()
             )
             if (sleepLabel != null) {
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = sleepLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = secondaryTextColor()
                 )
             }
