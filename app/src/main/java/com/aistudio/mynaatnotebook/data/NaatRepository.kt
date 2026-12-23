@@ -64,4 +64,6 @@ class NaatRepository @Inject constructor(private val naatDao: NaatDao) {
     suspend fun deleteAll() = naatDao.deleteAllNaats()
 
     suspend fun countByAudioPath(audioPath: String): Int = naatDao.countByAudioPath(audioPath)
+
+    suspend fun entryCount(): Int = naatDao.getEntryCount()
 }

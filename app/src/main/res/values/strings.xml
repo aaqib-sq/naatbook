@@ -57,10 +57,17 @@
     <string name="settings_font_sans">Sans</string>
     <string name="settings_font_nastaliq">Nastaliq</string>
     <string name="settings_font_custom_missing">Imported font</string>
-    <string name="settings_import_font">+ Import font</string>
+    <string name="settings_import_font">Import font</string>
     <string name="settings_font_imported_count">Imported fonts · %1$d</string>
     <string name="settings_font_search_hint">Search fonts</string>
     <string name="settings_font_search_none">No fonts match your search</string>
+    <string name="settings_font_category_all">All</string>
+    <string name="settings_font_category_arabic">Arabic</string>
+    <string name="settings_font_category_urdu">Urdu</string>
+    <string name="settings_font_category_hindi">Hindi</string>
+    <string name="settings_font_category_english">English</string>
+    <string name="settings_font_category_empty">No %1$s fonts yet. Tap Import font above to add one.</string>
+    <string name="settings_font_category_empty_no_import">No %1$s fonts yet.</string>
     <string name="settings_font_delete_cd">Delete font %1$s</string>
     <string name="settings_font_delete_title">Delete this font?</string>
     <string name="settings_font_delete_message">“%1$s” will be removed from the app.</string>
@@ -173,7 +180,10 @@
 
     <!-- Library -->
     <string name="library_search_cd">Search icon</string>
-    <string name="library_search_hint">Search Naats, Poets, Lyrics...</string>
+    <string name="library_search_hint">Search by title or lyrics...</string>
+    <string name="library_search_back_cd">Leave search</string>
+    <string name="library_search_empty_title">Search your library</string>
+    <string name="library_search_empty_body">Type a title, or a line from the lyrics.\nResults appear here as you type.</string>
     <string name="library_clear_search">Clear search</string>
     <string name="library_voice_prompt">Speak Naat keyword...</string>
     <string name="library_stt_unsupported">Speech-to-Text not supported or offline</string>
@@ -196,7 +206,7 @@
         <item quantity="other">%1$d results</item>
     </plurals>
     <string name="library_empty_favorites">No favorites yet.\nStar any entry with the heart icon to see it here.</string>
-    <string name="library_empty_search">No matches found.\nTry a different title, poet, or lyric phrase.</string>
+    <string name="library_empty_search">No matches found.\nTry a different title or lyric phrase.</string>
     <string name="library_back_cd">Back to folders</string>
     <string name="library_empty_folder">No entries in this folder yet.\nTap (+) below to add your first entry!</string>
     <string name="library_delete_title">Delete this entry?</string>
@@ -417,6 +427,16 @@
     <string name="status_drive_consent_needed">Google needs your permission to continue</string>
     <string name="status_drive_restore_available">Connected. Drive already holds a backup, but this phone\'s library is not backed up yet — Restore brings the Drive backup here; Sync now saves this phone\'s library</string>
     <string name="status_drive_empty_skipped">Library is empty — nothing was backed up</string>
+    <string name="drive_sync_channel_name">Google Drive Backup</string>
+    <string name="drive_sync_channel_desc">Progress while backing up NaatBook to Google Drive</string>
+    <string name="drive_sync_notif_title">Syncing with Google Drive</string>
+    <string name="drive_sync_notif_preparing">Preparing backup…</string>
+    <string name="drive_sync_notif_uploading">Uploading backup — %1$d%%</string>
+    <string name="drive_sync_notif_verifying">Finishing up…</string>
+    <string name="drive_sync_notif_resuming">Resuming upload — %1$d%%</string>
+    <string name="status_drive_sync_queued">Sync scheduled — will finish even in background</string>
+    <string name="status_drive_sync_waiting_network">Waiting for internet to finish Drive sync</string>
+    <string name="status_drive_sync_retrying">Connection interrupted — will resume Drive sync automatically</string>
     <!-- UX batch 1 (2026-10-20): restore choice, safety copy, human errors -->
     <string name="drive_restore_choose_title">Choose a backup to restore</string>
     <string name="drive_restore_date_unknown">Date unknown</string>
@@ -477,15 +497,16 @@
 
     <!-- App lock -->
     <string name="lock_title">App lock</string>
-    <string name="lock_subtitle">Lock the app with a PIN and fingerprint or face unlock</string>
+    <string name="lock_subtitle">Lock the app with a PIN and fingerprint unlock</string>
     <string name="lock_pin_title">PIN</string>
     <string name="lock_set_pin">Set PIN</string>
     <string name="lock_change_pin">Change PIN</string>
-    <string name="lock_biometric_setting">Fingerprint / face unlock</string>
+    <string name="lock_biometric_setting">Fingerprint unlock</string>
     <string name="lock_blocked_title">Back up first</string>
     <string name="lock_blocked_message">App lock can only be turned on after a backup exists. Make a Drive backup or save a local export file first, so you can always get your library back.</string>
     <string name="lock_pin_set_title">Set a 4-digit PIN</string>
     <string name="lock_pin_set_message">Enter a 4-digit PIN, then enter it again to confirm.</string>
+    <string name="lock_pin_change_message">Enter your current PIN first, then set and confirm a new 4-digit PIN.</string>
     <string name="lock_pin_confirm">Confirm PIN</string>
     <string name="lock_pin_current">Current PIN</string>
     <string name="lock_pin_mismatch">PINs do not match — try again</string>
@@ -495,8 +516,9 @@
     <string name="lock_enter_pin">Enter your PIN</string>
     <string name="lock_wrong_pin">Wrong PIN</string>
     <string name="lock_try_again_in">Try again in %1$s</string>
+    <string name="lock_seconds_short">%1$ds</string>
     <string name="lock_use_pin_instead">Use PIN instead</string>
-    <string name="lock_biometric_btn">Unlock with fingerprint / face</string>
+    <string name="lock_biometric_btn">Unlock with fingerprint</string>
     <string name="lock_biometric_title">Unlock NaatBook</string>
     <string name="lock_biometric_subtitle">Confirm it is you</string>
     <string name="lock_emergency_drive_btn">Sync to Drive</string>
@@ -513,5 +535,18 @@
     <string name="lock_autolock_10">After 10 minutes</string>
     <string name="lock_autolock_20">After 20 minutes</string>
     <string name="lock_autolock_30">After 30 minutes</string>
-    <string name="status_lock_biometric_failed">Fingerprint / face unlock failed — try your PIN</string>
+    <string name="status_lock_biometric_failed">Fingerprint unlock failed — try your PIN</string>
+    <string name="library_discard_draft_title">Discard saved draft?</string>
+    <string name="library_discard_draft_message">Your kept draft and any unsaved recording will be permanently deleted.</string>
+    <string name="status_drive_sync_retrying_short">Connection lost — retrying shortly…</string>
+    <string name="status_drive_error_quota">Google Drive storage is full — free up space and try again</string>
+    <string name="drive_sync_notif_done_title">Google Drive backup complete</string>
+    <string name="drive_sync_notif_failed_title">Google Drive sync failed</string>
+    <string name="drive_sync_notif_consent_text">Open Settings to grant Google Drive permission</string>
+    <string name="drive_sync_notif_reconnect_text">Session expired — open Settings to reconnect Drive</string>
+    <string name="drive_sync_consent_banner">Google Drive needs permission to continue syncing. Tap to allow.</string>
+    <string name="status_backup_chosen_place">Chosen place</string>
+    <string name="lock_emergency_error_android_10">Emergency files require Android 10 or newer — use Drive sync instead</string>
+    <string name="lock_emergency_error_auth">Unlock your phone again and retry</string>
+    <string name="lock_emergency_error_corrupt">This emergency file could not be unlocked or is damaged</string>
 </resources>

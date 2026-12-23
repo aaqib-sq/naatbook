@@ -6,6 +6,7 @@ import android.content.Context
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -56,6 +57,20 @@ class StatusReporter @Inject constructor() {
     // queue keeps every message, in order; the UI drains it one by one.
     private val queue = Channel<StatusMessage>(Channel.UNLIMITED)
     val messages: Flow<StatusMessage> = queue.receiveAsFlow()
+
+    private val foregroundActivities = AtomicInteger(0)
+
+    /** True while at least one Activity is started (safe to show in-app Toasts). */
+    val isAppInForeground: Boolean
+        get() = foregroundActivities.get() > 0
+
+    fun onActivityStarted() {
+        foregroundActivities.incrementAndGet()
+    }
+
+    fun onActivityStopped() {
+        foregroundActivities.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+    }
 
     fun show(message: StatusMessage?) {
         if (message == null) {
