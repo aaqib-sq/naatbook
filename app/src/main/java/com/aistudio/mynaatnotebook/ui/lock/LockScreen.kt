@@ -230,15 +230,27 @@ fun LockScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(if (compact) 12.dp else 20.dp))
-                val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "<")
+                // Fixed 4x3 keypad geometry, keyed by row/key identity so
+                // recomposition can never duplicate, drop, or reshape a
+                // slot (owner screenshot 2026-12-23 showed a build where
+                // the biometric button repeated between rows and the
+                // last row stretched into pills — this composition makes
+                // that structurally impossible: rows contain keys only,
+                // and the single biometric button lives below the pad).
+                val keys = remember {
+                    listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "<")
+                }
                 keys.chunked(3).forEach { rowKeys ->
+                    key(rowKeys.joinToString(separator = ",")) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(keyGap),
                         modifier = Modifier.padding(vertical = rowVPadding)
                     ) {
                         rowKeys.forEach { key ->
+                          androidx.compose.runtime.key(if (key.isEmpty()) "empty" else key) {
                             if (key.isEmpty()) {
-                                Spacer(modifier = Modifier.size(keySize))
+                                // Empty slot keeps exact circle geometry.
+                                Box(modifier = Modifier.size(keySize))
                             } else {
                                 Box(
                                     modifier = Modifier
@@ -340,10 +352,14 @@ fun LockScreen(
                                     )
                                 }
                             }
+                          }
                         }
+                    }
                     }
                 }
                 Spacer(modifier = Modifier.height(sectionGap))
+                // Exactly one biometric button, below the keypad only.
+                key("lock_biometric") {
                 if (biometricEnabled && lockViewModel.biometricAvailable && !lockedOut) {
                     OutlinedButton(
                         onClick = {
@@ -364,6 +380,7 @@ fun LockScreen(
                         Text(text = stringResource(R.string.lock_biometric_btn))
                     }
                     Spacer(modifier = Modifier.height(if (compact) 4.dp else 8.dp))
+                }
                 }
                 emergencyResult?.let { result ->
                     Spacer(modifier = Modifier.height(6.dp))
