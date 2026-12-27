@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -120,8 +121,6 @@ fun LockScreen(
     val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
     val lockedOut = remainingSec > 0L
     val keypadEnabled = !lockedOut && !pinSubmitting
-
-    val keyInteractionSource = remember { MutableInteractionSource() }
 
     // Survives rotation so cancelling the prompt once doesn't re-prompt on rotate (B52).
     var biometricAutoPrompted by rememberSaveable { mutableStateOf(false) }
@@ -230,133 +229,79 @@ fun LockScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(if (compact) 12.dp else 20.dp))
-                // Fixed 4x3 keypad geometry, keyed by row/key identity so
-                // recomposition can never duplicate, drop, or reshape a
-                // slot (owner screenshot 2026-12-23 showed a build where
-                // the biometric button repeated between rows and the
-                // last row stretched into pills — this composition makes
-                // that structurally impossible: rows contain keys only,
-                // and the single biometric button lives below the pad).
-                val keys = remember {
-                    listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "<")
-                }
-                keys.chunked(3).forEach { rowKeys ->
-                    key(rowKeys.joinToString(separator = ",")) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(keyGap),
-                        modifier = Modifier.padding(vertical = rowVPadding)
-                    ) {
-                        rowKeys.forEach { key ->
-                          androidx.compose.runtime.key(if (key.isEmpty()) "empty" else key) {
-                            if (key.isEmpty()) {
-                                // Empty slot keeps exact circle geometry.
-                                Box(modifier = Modifier.size(keySize))
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(keySize)
-                                        .clip(CircleShape)
-                                        .border(
-                                            2.dp,
-                                            LockRingGrey,
-                                            CircleShape
-                                        )
-                                        .background(
-                                            if (pressedKey == key) {
-                                                MaterialTheme.colorScheme.onBackground
-                                                    .copy(alpha = 0.18f)
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            CircleShape
-                                        )
-                                        .clickable(
-                                            enabled = keypadEnabled,
-                                            role = Role.Button,
-                                            indication = null,
-                                            interactionSource = keyInteractionSource
-                                        ) {
-                                        Haptics.keypadTick(context)
-                                        pinError = false
-                                        lockViewModel.clearBiometricError()
-                                        pressedKey = key
-                                        if (key == "<") {
-                                            pin = pin.dropLast(1)
-                                            scope.launch {
-                                                delay(150L)
-                                                if (pressedKey == key) pressedKey = null
-                                            }
-                                        } else if (pin.length < 4) {
-                                            pin += key
-                                            if (pin.length == 4) {
-                                                // Last digit: let the press
-                                                // effect (and 4th dot) show
-                                                // before auto-submit runs.
-                                                val typed = pin
-                                                pinSubmitting = true
-                                                scope.launch {
-                                                    delay(150L)
-                                                    if (pressedKey == key) pressedKey = null
-                                                    if (!lockViewModel.checkPin(typed)) {
-                                                        pin = ""
-                                                        pinError = true
-                                                        Haptics.wrongPin(context)
-                                                    } else {
-                                                        Haptics.confirm(context)
-                                                    }
-                                                    pinSubmitting = false
-                                                }
-                                            } else {
-                                                scope.launch {
-                                                    delay(150L)
-                                                    if (pressedKey == key) pressedKey = null
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .testTag("lock_key_$key"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                // Press glow: a soft radial halo while
-                                // the key is held, on top of the fill.
-                                if (pressedKey == key) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                brush = Brush.radialGradient(
-                                                    0.0f to MaterialTheme.colorScheme.onBackground.copy(alpha = 0.20f),
-                                                    1.0f to Color.Transparent
-                                                ),
-                                                shape = CircleShape
-                                            )
-                                    )
-                                }
-                                // Delete is a standard backspace mark,
-                                // not a "<" glyph pretending to be one.
-                                if (key == "<") {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                        contentDescription = stringResource(R.string.lock_backspace_desc),
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(if (compact) 24.dp else 28.dp)
-                                    )
+                // Fixed 4x3 keypad: four explicit rows, written out
+                // one by one. No loop builds the rows, so nothing can
+                // be inserted between them; the single biometric
+                // button below is the only one on this screen.
+                // (Owner screenshot 2026-12-23 showed a build with the
+                // fingerprint button repeated between rows and the
+                // last row stretched into pills.)
+                fun onKeyPress(key: String) {
+                    Haptics.keypadTick(context)
+                    pinError = false
+                    lockViewModel.clearBiometricError()
+                    pressedKey = key
+                    if (key == "<") {
+                        pin = pin.dropLast(1)
+                        scope.launch {
+                            delay(150L)
+                            if (pressedKey == key) pressedKey = null
+                        }
+                    } else if (pin.length < 4) {
+                        pin += key
+                        if (pin.length == 4) {
+                            // Last digit: let the press effect (and 4th
+                            // dot) show before auto-submit runs.
+                            val typed = pin
+                            pinSubmitting = true
+                            scope.launch {
+                                delay(150L)
+                                if (pressedKey == key) pressedKey = null
+                                if (!lockViewModel.checkPin(typed)) {
+                                    pin = ""
+                                    pinError = true
+                                    Haptics.wrongPin(context)
                                 } else {
-                                    Text(
-                                        text = key,
-                                        style = MaterialTheme.typography.titleLarge.copy(
-                                            fontFeatureSettings = "tnum"
-                                        ),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onBackground
-                                    )
+                                    Haptics.confirm(context)
                                 }
+                                pinSubmitting = false
                             }
-                          }
+                        } else {
+                            scope.launch {
+                                delay(150L)
+                                if (pressedKey == key) pressedKey = null
+                            }
                         }
                     }
-                    }
                 }
+                LockKeyRow(
+                    keys = listOf("1", "2", "3"),
+                    keySize = keySize, keyGap = keyGap,
+                    rowVPadding = rowVPadding, compact = compact,
+                    pressedKey = pressedKey, enabled = keypadEnabled,
+                    onKeyPress = ::onKeyPress
+                )
+                LockKeyRow(
+                    keys = listOf("4", "5", "6"),
+                    keySize = keySize, keyGap = keyGap,
+                    rowVPadding = rowVPadding, compact = compact,
+                    pressedKey = pressedKey, enabled = keypadEnabled,
+                    onKeyPress = ::onKeyPress
+                )
+                LockKeyRow(
+                    keys = listOf("7", "8", "9"),
+                    keySize = keySize, keyGap = keyGap,
+                    rowVPadding = rowVPadding, compact = compact,
+                    pressedKey = pressedKey, enabled = keypadEnabled,
+                    onKeyPress = ::onKeyPress
+                )
+                LockKeyRow(
+                    keys = listOf("", "0", "<"),
+                    keySize = keySize, keyGap = keyGap,
+                    rowVPadding = rowVPadding, compact = compact,
+                    pressedKey = pressedKey, enabled = keypadEnabled,
+                    onKeyPress = ::onKeyPress
+                )
                 Spacer(modifier = Modifier.height(sectionGap))
                 // Exactly one biometric button, below the keypad only.
                 key("lock_biometric") {
@@ -458,4 +403,105 @@ fun LockScreen(
         }
     }
 }
+
+/** One keypad row: exactly three fixed-size circular slots. */
+@Composable
+private fun LockKeyRow(
+    keys: List<String>,
+    keySize: Dp,
+    keyGap: Dp,
+    rowVPadding: Dp,
+    compact: Boolean,
+    pressedKey: String?,
+    enabled: Boolean,
+    onKeyPress: (String) -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(keyGap),
+        modifier = Modifier.padding(vertical = rowVPadding)
+    ) {
+        keys.forEach { key ->
+            if (key.isEmpty()) {
+                // Empty slot keeps exact circle geometry.
+                Box(modifier = Modifier.size(keySize))
+            } else {
+                LockKey(
+                    key = key,
+                    keySize = keySize,
+                    compact = compact,
+                    pressed = pressedKey == key,
+                    enabled = enabled,
+                    onPress = { onKeyPress(key) }
+                )
+            }
+        }
+    }
+}
+
+/** One circular PIN key. Fixed size, never stretches. */
+@Composable
+private fun LockKey(
+    key: String,
+    keySize: Dp,
+    compact: Boolean,
+    pressed: Boolean,
+    enabled: Boolean,
+    onPress: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(keySize)
+            .clip(CircleShape)
+            .border(2.dp, LockRingGrey, CircleShape)
+            .background(
+                if (pressed) {
+                    MaterialTheme.colorScheme.onBackground.copy(alpha = 0.18f)
+                } else {
+                    Color.Transparent
+                },
+                CircleShape
+            )
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = onPress
+            )
+            .testTag("lock_key_$key"),
+        contentAlignment = Alignment.Center
+    ) {
+        // Press glow: a soft radial halo while the key is held.
+        if (pressed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        brush = Brush.radialGradient(
+                            0.0f to MaterialTheme.colorScheme.onBackground.copy(alpha = 0.20f),
+                            1.0f to Color.Transparent
+                        ),
+                        shape = CircleShape
+                    )
+            )
+        }
+        // Delete is a standard backspace mark, not a "<" glyph.
+        if (key == "<") {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Backspace,
+                contentDescription = stringResource(R.string.lock_backspace_desc),
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(if (compact) 24.dp else 28.dp)
+            )
+        } else {
+            Text(
+                text = key,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFeatureSettings = "tnum"
+                ),
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+    }
 }
