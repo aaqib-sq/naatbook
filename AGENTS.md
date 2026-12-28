@@ -34,7 +34,7 @@ See `PRD.md` for product requirements and shipped status.
 **Non-negotiables:**
 - Fully offline-capable; no analytics, no accounts. `INTERNET` exists only for user-opted Drive backup/sync — the notebook itself never needs a network.
 - `android:allowBackup="false"` — the OS must never auto-upload user data.
-- Never commit secrets: no keystores, no passwords, no API keys, no R8 mapping files.
+- Never commit secrets: no release keystores, no passwords, no API keys, no R8 mapping files. (`app/debug.keystore` is the documented shared debug-key exception in `.gitignore`.)
 
 ## 2. Tech stack
 
@@ -65,7 +65,7 @@ app/src/main/java/com/aistudio/mynaatnotebook/
   audio/     Media3PlaybackEngine.kt, MediaPlaybackService.kt (foreground service),
              PlaybackController.kt, AudioRecorder.kt, NativeResourceSafety.kt, …
   di/        DatabaseModule.kt (Hilt; explicit migrations, NO destructive fallback)
-app/src/test/          30 Robolectric/JVM test files (migrations, DAO, backup, drafts, playback)
+app/src/test/          33 Robolectric/JVM test files (migrations, DAO, backup, drafts, playback)
 app/schemas/           Exported Room schemas (v1–v4 checked in; v5–v9 export skipped — needs a local JDK build, runtime-harmless)
 app/src/main/AndroidManifest.xml   Minimal permissions; exported components only where required
 .github/workflows/    build.yml (CI APK), release.yml (signed release), strix.yml (pentest)
@@ -125,7 +125,7 @@ Add/extend focused tests with behavior changes: migration tests for schema work,
 `BackupAtomicityTest`-style tests for backup work, policy tests for playback.
 CI runs the full unit suite; keep it green.
 
-## 5. Current status (2026-10-08)
+## 5. Current status (historical snapshot — 2026-10-08)
 
 - `main` is at **v1.0.0 (versionCode 1)**, DB schema v9. All PRD features shipped.
 - Last feature activity: 2026-09-03 (Strix workflow tuning). The app is in
@@ -153,8 +153,7 @@ CI runs the full unit suite; keep it green.
   debugger, use the `dev` variant.
 - `strix.yml` is a manual AI pentest workflow; it needs an LLM API key at runtime
   (expected from Secrets). Don't commit one.
-- No `INTERNET` permission exists on purpose. If a feature needs network, that's
-  a product decision requiring the owner's explicit approval — flag it, don't just add it.
+- `INTERNET` and `ACCESS_NETWORK_STATE` exist solely for user-opted Google Drive backup/sync (see §1 and `PRIVACY.md`). If another feature needs network access, that's a product decision requiring the owner's explicit approval — flag it, don't just add it.
 
 ## 7. Definition of done for a change
 
