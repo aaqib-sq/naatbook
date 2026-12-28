@@ -45,7 +45,9 @@ val Typography =
     bodySmall = baselineTypography.bodySmall.untracked(),
     labelLarge = baselineTypography.labelLarge.untracked(),
     labelMedium = baselineTypography.labelMedium.untracked(),
-    labelSmall = baselineTypography.labelSmall.untracked(),
+    // 11sp floor: the smallest label style never drops below the size
+    // the audit flagged (9-10sp labels were unreadable at arm's length).
+    labelSmall = baselineTypography.labelSmall.untracked().copy(fontSize = 11.sp),
   )
 
 /**

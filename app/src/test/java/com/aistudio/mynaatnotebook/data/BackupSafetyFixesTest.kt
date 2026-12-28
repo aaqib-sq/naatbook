@@ -191,6 +191,34 @@ class BackupSafetyFixesTest {
         assertEquals(listOf("Four", "Three"), titles)
     }
 
+    @Test
+    fun `peekEntryTitlesFromStream reads leading manifest without Uri`() = runBlocking {
+        listOf("Alpha" to 1000L, "Beta" to 2000L, "Gamma" to 3000L)
+            .forEach { (title, createdAt) ->
+                repository.insert(
+                    NaatEntity(
+                        title = title,
+                        poet = null,
+                        category = NaatCategories.NAAT,
+                        lyrics = "line",
+                        audioType = "none",
+                        audioPath = null,
+                        isFavorite = false,
+                        createdAt = createdAt
+                    )
+                )
+            }
+        val target = temporary.newFile("peek-stream.zip")
+        manager.exportBackupToFile(target).getOrThrow()
+
+        val titles = target.inputStream().use { stream ->
+            manager.peekEntryTitlesFromStream(stream, maxTitles = 2).getOrThrow()
+        }
+
+        assertEquals(listOf("Gamma", "Beta"), titles)
+        assertEquals(3, manager.entryCount())
+    }
+
     // Flaw 5: rotation never evicts the oldest backup that holds entries.
     @Test
     fun `pinned safe copy is the oldest backup with entries`() {

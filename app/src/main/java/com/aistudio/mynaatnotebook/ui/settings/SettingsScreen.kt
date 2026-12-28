@@ -1,11 +1,16 @@
 package com.aistudio.mynaatnotebook.ui.settings
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.aistudio.mynaatnotebook.data.LocaleHelper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
@@ -64,12 +70,16 @@ import com.aistudio.mynaatnotebook.data.NaatCategories
 import com.aistudio.mynaatnotebook.data.NaatEntity
 import com.aistudio.mynaatnotebook.data.PendingFontImport
 import com.aistudio.mynaatnotebook.ui.theme.FontChoices
+import com.aistudio.mynaatnotebook.ui.components.EffectSwitch
 import com.aistudio.mynaatnotebook.ui.components.FontPickerDialog
+import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.raisedTileColor
+import com.aistudio.mynaatnotebook.ui.components.selectedRowAlpha
 import com.aistudio.mynaatnotebook.ui.components.fontChoiceLabel
 import com.aistudio.mynaatnotebook.ui.theme.MyApplicationTheme
 import com.aistudio.mynaatnotebook.ui.reader.ThinSeekBar
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
 import com.aistudio.mynaatnotebook.data.CustomFontStore
 import com.aistudio.mynaatnotebook.data.drive.driveBackupEntryCount
@@ -109,6 +119,7 @@ fun SettingsScreen(
     val titleFont by settingsViewModel.titleFont.collectAsStateWithLifecycle()
     val customFonts by settingsViewModel.customFonts.collectAsStateWithLifecycle()
     val customFamilies by settingsViewModel.customFamilies.collectAsStateWithLifecycle()
+    val customFontCategories by settingsViewModel.customFontCategories.collectAsStateWithLifecycle()
     val pendingFontImport by settingsViewModel.pendingFontImport.collectAsStateWithLifecycle()
     val fontError by settingsViewModel.fontError.collectAsStateWithLifecycle()
     val backupProgress by backupViewModel.progress.collectAsStateWithLifecycle()
@@ -124,6 +135,9 @@ fun SettingsScreen(
     val driveSyncing by driveViewModel.isSyncing.collectAsStateWithLifecycle()
     val driveProgress by driveViewModel.progress.collectAsStateWithLifecycle()
     val driveOperation by driveViewModel.operation.collectAsStateWithLifecycle()
+    val driveWaitingNetwork by driveViewModel.syncWaitingNetwork.collectAsStateWithLifecycle()
+    val driveSyncRetrying by driveViewModel.syncRetrying.collectAsStateWithLifecycle()
+    val driveConsentNeeded by driveViewModel.consentNeeded.collectAsStateWithLifecycle()
     val drivePendingRestoreUri by driveViewModel.pendingRestoreUri.collectAsStateWithLifecycle()
     val driveConsentIntent by driveViewModel.consentIntent.collectAsStateWithLifecycle()
     val driveStaleReminder by driveViewModel.staleReminder.collectAsStateWithLifecycle()
@@ -131,12 +145,28 @@ fun SettingsScreen(
     var driveDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
     var showClearDataConfirm by rememberSaveable { mutableStateOf(false) }
 
+    // Non-blocking notification permission request on API 33+ for background sync progress.
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { /* Sync proceeds either way; notifications appear when allowed. */ }
+    )
+    fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
+        }
+    }
+
     // App lock dialog state: PIN setup (set or change) and the
     // backup-mandatory block. Neither is saveable across process death —
     // both are transient questions, never data.
-    var showPinDialog by remember { mutableStateOf(false) }
-    var showLockBlockedDialog by remember { mutableStateOf(false) }
-    var showAutoLockDialog by remember { mutableStateOf(false) }
+    var showPinDialog by rememberSaveable { mutableStateOf(false) }
+    var showLockBlockedDialog by rememberSaveable { mutableStateOf(false) }
+    var showAutoLockDialog by rememberSaveable { mutableStateOf(false) }
     // Verifies the current PIN (change-PIN flow) without blocking the UI.
     val lockPinScope = rememberCoroutineScope()
 
@@ -148,6 +178,7 @@ fun SettingsScreen(
     val lockPinSet by lockViewModel.pinSet.collectAsStateWithLifecycle()
     val lockBiometricEnabled by lockViewModel.biometricEnabled.collectAsStateWithLifecycle()
     val lockAutoLockMinutes by lockViewModel.autoLockMinutes.collectAsStateWithLifecycle()
+    val lockLockoutUntilMs by lockViewModel.lockoutUntilMs.collectAsStateWithLifecycle()
 
     // Which font picker is open: "reader", "title", or null.
     var fontPickerTarget by rememberSaveable { mutableStateOf<String?>(null) }
@@ -253,6 +284,7 @@ fun SettingsScreen(
             currentChoice = if (isReader) readerFont else titleFont,
             customFonts = customFonts,
             customFamilies = customFamilies,
+            customFontCategories = customFontCategories,
             onPick = { choice ->
                 if (isReader) settingsViewModel.setReaderFont(choice)
                 else settingsViewModel.setTitleFont(choice)
@@ -363,7 +395,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveTextColor()
                                 )
                             }
                         }
@@ -376,6 +408,14 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        if (importMode == mode) {
+                                            MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .clickable { importMode = mode }
                                     .padding(vertical = 4.dp)
                                     .testTag("import_mode_${mode.name.lowercase()}")
@@ -388,7 +428,7 @@ fun SettingsScreen(
                                     Text(
                                         stringResource(texts.first),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (mode == ImportMode.REPLACE) HighContrastRed
+                                        color = if (mode == ImportMode.REPLACE) destructiveTextColor()
                                                 else MaterialTheme.colorScheme.onBackground
                                     )
                                     Text(
@@ -454,7 +494,7 @@ fun SettingsScreen(
                                 Text(
                                     stringResource(R.string.settings_import_backup_empty),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = HighContrastRed
+                                    color = destructiveTextColor()
                                 )
                             }
                         }
@@ -470,7 +510,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             stringResource(R.string.settings_import_replace_confirm),
-                            color = HighContrastRed
+                            color = destructiveTextColor()
                         )
                     }
                 },
@@ -514,6 +554,14 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(
+                                    if (entriesOnly == value) {
+                                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    RoundedCornerShape(12.dp)
+                                )
                                 .clickable { entriesOnly = value }
                                 .padding(vertical = 4.dp)
                                 .testTag("export_choice_${if (value) "entries_only" else "full"}")
@@ -618,7 +666,7 @@ fun SettingsScreen(
                 ) {
                     Text(
                         stringResource(R.string.settings_clear_data_confirm),
-                        color = HighContrastRed
+                        color = destructiveTextColor()
                     )
                 }
             },
@@ -645,6 +693,7 @@ fun SettingsScreen(
                 stringResource(R.string.lock_pin_set_title)
             },
             requireCurrentPin = lockPinSet,
+            lockoutUntilMs = lockLockoutUntilMs,
             onVerifyCurrentPin = { pin, onResult ->
                 lockPinScope.launch { onResult(lockViewModel.verifyPin(pin)) }
             },
@@ -760,7 +809,7 @@ fun SettingsScreen(
                     .clip(RoundedCornerShape(14.dp))
                     // Same tile treatment as every other settings row (PR #55):
                     // theme-colored surface so it follows light/dark like the rest.
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(raisedTileColor()),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -817,9 +866,21 @@ fun SettingsScreen(
             )
             themeChoices.forEachIndexed { index, (mode, title, subtitle) ->
                 val selected = themeMode == mode
+                // Selected row is highlighted as a whole, not only by its
+                // radio button (audit finding).
+                val rowBg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 220),
+                    label = "theme_row_bg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(rowBg)
                         .clickable { settingsViewModel.setThemeMode(mode) }
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                         .testTag("settings_theme_$mode"),
@@ -831,7 +892,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(raisedTileColor()),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -898,11 +959,22 @@ fun SettingsScreen(
             )
             languageChoices.forEachIndexed { index, (mode, title, subtitle) ->
                 val selected = appLanguage == mode
+                val rowBg by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha())
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 220),
+                    label = "language_row_bg"
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(rowBg)
                         .clickable {
                             if (!selected) {
+                                LocaleHelper.writeChoice(context, mode)
                                 settingsViewModel.setAppLanguage(mode)
                                 (context as? Activity)?.recreate()
                             }
@@ -917,7 +989,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .background(raisedTileColor()),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -982,6 +1054,8 @@ fun SettingsScreen(
                     onFractionChange = { fraction ->
                         pendingFontSize = (12f + fraction * 24f).roundToInt().toFloat()
                     },
+                    stepCount = 24,
+                    thumbOnlyDrag = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("global_font_slider")
@@ -1033,9 +1107,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1064,10 +1139,9 @@ fun SettingsScreen(
                         }
                     },
                     trailing = {
-                        Switch(
+                        EffectSwitch(
                             checked = lockEnabled,
                             enabled = !lockBusy,
-                            colors = lockSwitchColors(),
                             onCheckedChange = { checked ->
                                 if (!checked) {
                                     lockViewModel.disableLock()
@@ -1117,11 +1191,10 @@ fun SettingsScreen(
                             }
                         },
                         trailing = {
-                            Switch(
+                            EffectSwitch(
                                 checked = lockBiometricEnabled,
                                 onCheckedChange = { lockViewModel.setBiometricEnabled(it) },
                                 enabled = lockEnabled,
-                                colors = lockSwitchColors(),
                                 modifier = Modifier.testTag("lock_biometric_switch")
                             )
                         }
@@ -1162,9 +1235,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1299,7 +1373,11 @@ fun SettingsScreen(
                 onDismissRequest = { driveViewModel.dismissRestoreChoices() },
                 title = { Text(stringResource(R.string.drive_restore_choose_title)) },
                 text = {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         choices.forEach { info ->
                             val dateText = info.createdAtMs?.let { ms ->
                                 java.text.SimpleDateFormat(
@@ -1357,9 +1435,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 if (driveEmail == null) {
@@ -1407,6 +1486,26 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("drive_stale_reminder_text")
                             )
                         }
+                        if (driveConsentNeeded) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = selectedRowAlpha()),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { driveViewModel.launchPendingConsent() }
+                                    .testTag("drive_consent_banner")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.drive_sync_consent_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
                     }
                     SettingsRowDivider(14.dp)
                     SettingsActionRow(
@@ -1417,7 +1516,10 @@ fun SettingsScreen(
                         testTag = "drive_sync_btn",
                         // Pure action row: no trailing glyph (trailing grammar).
                         trailing = {},
-                        onClick = { driveViewModel.syncNow() }
+                        onClick = {
+                            requestNotificationsIfNeeded()
+                            driveViewModel.syncNow()
+                        }
                     )
                     SettingsRowDivider()
                     SettingsActionRow(
@@ -1439,11 +1541,19 @@ fun SettingsScreen(
                         contentDescription = stringResource(R.string.settings_drive_auto),
                         enabled = !driveSyncing,
                         testTag = "drive_auto_row",
-                        onClick = { driveViewModel.setAutoSync(!driveAutoSync) },
+                        onClick = {
+                            val next = !driveAutoSync
+                            if (next) requestNotificationsIfNeeded()
+                            driveViewModel.setAutoSync(next)
+                        },
                         trailing = {
-                            Switch(
+                            EffectSwitch(
                                 checked = driveAutoSync,
-                                onCheckedChange = { driveViewModel.setAutoSync(it) },
+                                enabled = !driveSyncing,
+                                onCheckedChange = { next ->
+                                    if (next) requestNotificationsIfNeeded()
+                                    driveViewModel.setAutoSync(next)
+                                },
                                 modifier = Modifier.testTag("drive_auto_switch")
                             )
                         }
@@ -1452,7 +1562,12 @@ fun SettingsScreen(
                     // Auto-sync schedule: shown only while auto-sync is on.
                     // Same grouped-row language as the rest of the card (title
                     // row + a check on the selected interval); monochrome.
-                    if (driveAutoSync) {
+                    AnimatedVisibility(
+                        visible = driveAutoSync,
+                        enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    ) {
+                      Column {
                         Column(
                             modifier = Modifier.padding(
                                 start = 68.dp,
@@ -1503,13 +1618,14 @@ fun SettingsScreen(
                             }
                         }
                         SettingsRowDivider()
+                      }
                     }
                     SettingsActionRow(
                         icon = Icons.Default.CloudOff,
                         title = stringResource(R.string.settings_drive_disconnect),
                         subtitle = stringResource(R.string.settings_drive_disconnect_subtitle),
                         contentDescription = stringResource(R.string.settings_drive_disconnect),
-                        enabled = !driveSyncing,
+                        enabled = !driveSyncing && !backupWorking,
                         testTag = "drive_disconnect_btn",
                         // Pure action row: no trailing glyph (trailing grammar).
                         trailing = {},
@@ -1523,13 +1639,24 @@ fun SettingsScreen(
         driveProgress?.let { progress ->
             Spacer(modifier = Modifier.height(12.dp))
             Column(modifier = Modifier.fillMaxWidth()) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .testTag("drive_progress_bar"),
-                )
+                val retrying = driveOperation == DriveViewModel.DriveOp.SYNC && driveSyncRetrying
+                val waiting = driveOperation == DriveViewModel.DriveOp.SYNC && driveWaitingNetwork
+                if (waiting || retrying) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .testTag("drive_progress_bar"),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .testTag("drive_progress_bar"),
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1537,12 +1664,14 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(
-                            if (driveOperation == DriveViewModel.DriveOp.DOWNLOAD)
-                                R.string.settings_progress_downloading
-                            else
-                                R.string.settings_progress_syncing
-                        ) + " — ${(progress * 100).toInt()}%",
+                        text = when {
+                            retrying -> stringResource(R.string.status_drive_sync_retrying_short)
+                            waiting -> stringResource(R.string.status_drive_sync_waiting_network)
+                            driveOperation == DriveViewModel.DriveOp.DOWNLOAD ->
+                                stringResource(R.string.settings_progress_downloading) + " — ${(progress * 100).toInt()}%"
+                            else ->
+                                stringResource(R.string.settings_progress_syncing) + " — ${(progress * 100).toInt()}%"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1561,12 +1690,13 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             SettingsActionRow(
-                icon = Icons.Default.MenuBook,
+                icon = Icons.AutoMirrored.Filled.MenuBook,
                 title = stringResource(R.string.settings_intro_title),
                 subtitle = stringResource(R.string.settings_intro_subtitle),
                 contentDescription = stringResource(R.string.settings_intro_cd),
@@ -1586,9 +1716,10 @@ fun SettingsScreen(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-            shape = RoundedCornerShape(12.dp)
+                .flatBorder(RoundedCornerShape(16.dp)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            shape = RoundedCornerShape(16.dp)
         ) {
             Column {
                 SettingsActionRow(
@@ -1596,7 +1727,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_clear_data_title),
                     subtitle = stringResource(R.string.settings_clear_data_subtitle),
                     contentDescription = stringResource(R.string.settings_clear_data_cd),
-                    enabled = !backupWorking,
+                    enabled = !backupWorking && !driveSyncing,
                     testTag = "clear_data_btn",
                     onClick = { showClearDataConfirm = true },
                     trailing = {}
@@ -1650,7 +1781,8 @@ fun SettingsScreen(
 
 /** Uniform bordered card shared by every settings group (matches the
  * Drive/Export card treatment: visible border, 12dp corners, slightly
- * grey fill — surfaceContainerHighest — so each section reads as a grey
+ * grey fill — surfaceVariant on the widened depth ladder — so each
+ * section reads as a grey
  * card against the page background in both themes). */
 @Composable
 private fun SettingsGroupCard(
@@ -1660,9 +1792,10 @@ private fun SettingsGroupCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-        shape = RoundedCornerShape(12.dp)
+            .flatBorder(RoundedCornerShape(16.dp)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(content = content)
     }
@@ -1703,8 +1836,9 @@ private fun FontChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1712,7 +1846,7 @@ private fun FontChoiceRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(raisedTileColor()),
             contentAlignment = Alignment.Center
         ) {
             Text("Aa", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
@@ -1764,7 +1898,10 @@ private fun FontNameDialog(
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "مدینہ کا سفر",
+                    text = com.aistudio.mynaatnotebook.ui.theme.FontScriptDetector.sampleText(
+                        selectedCategory = com.aistudio.mynaatnotebook.ui.theme.FontCategory.ALL,
+                        detectedCategories = pending.detectedCategories
+                    ),
                     fontFamily = pending.family,
                     fontSize = 26.sp,
                     textAlign = TextAlign.Center,
@@ -1791,25 +1928,6 @@ private fun FontNameDialog(
     )
 }
 
-/**
- * Lock switches, made visible on the grey cards in both themes.
- * Material3's defaults hide the OFF switch here: the default OFF track
- * is surfaceVariant (near-white in light, near-black in dark) and the
- * default OFF thumb/border is outline (the same pale grey), so the
- * switch melts into the surfaceContainerHighest card. These explicit
- * theme-native colours keep OFF clearly visible — mid-grey track with
- * a surface thumb — while ON stays the theme primary. No new colour.
- */
-@Composable
-private fun lockSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedTrackColor = MaterialTheme.colorScheme.primary,
-    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-    checkedBorderColor = Color.Transparent,
-    uncheckedTrackColor = secondaryTextColor(),
-    uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
-)
-
 /** One tappable row inside the Settings data card: icon well, title + subtitle, chevron. */
 @Composable
 private fun SettingsActionRow(
@@ -1828,6 +1946,7 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .then(
                 if (clickable) Modifier.clickable(enabled = enabled, onClick = onClick)
                 else Modifier
@@ -1840,7 +1959,7 @@ private fun SettingsActionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(raisedTileColor()),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1904,6 +2023,7 @@ private fun backupInitialUri(persisted: String?): Uri =
 private fun PinSetupDialog(
     title: String,
     requireCurrentPin: Boolean = false,
+    lockoutUntilMs: Long = 0L,
     onVerifyCurrentPin: ((String, (Boolean) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
@@ -1914,13 +2034,39 @@ private fun PinSetupDialog(
     var current by rememberSaveable { mutableStateOf("") }
     var currentError by rememberSaveable { mutableStateOf(false) }
     var currentVerified by rememberSaveable { mutableStateOf(false) }
+    var verifyingPin by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lockoutUntilMs) {
+        while (System.currentTimeMillis() < lockoutUntilMs) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+        nowMs = System.currentTimeMillis()
+    }
+    val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
+    val isLockedOut = requireCurrentPin && !currentVerified && remainingSec > 0L
     val pinKeyboard = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.lock_pin_set_message))
+                Text(
+                    stringResource(
+                        if (requireCurrentPin && !currentVerified) R.string.lock_pin_change_message
+                        else R.string.lock_pin_set_message
+                    )
+                )
+                if (isLockedOut) {
+                    Text(
+                        text = stringResource(
+                            R.string.lock_try_again_in,
+                            stringResource(R.string.lock_seconds_short, remainingSec.toInt())
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (requireCurrentPin && !currentVerified) {
                     OutlinedTextField(
                         value = current,
@@ -1928,6 +2074,7 @@ private fun PinSetupDialog(
                             current = it.filter { ch -> ch.isDigit() }.take(4)
                             currentError = false
                         },
+                        enabled = !isLockedOut && !verifyingPin,
                         label = { Text(stringResource(R.string.lock_pin_current)) },
                         singleLine = true,
                         keyboardOptions = pinKeyboard,
@@ -1947,6 +2094,7 @@ private fun PinSetupDialog(
                         pin = it.filter { ch -> ch.isDigit() }.take(4)
                         mismatch = false
                     },
+                    enabled = !verifyingPin,
                     label = { Text(stringResource(R.string.lock_pin_title)) },
                     singleLine = true,
                     keyboardOptions = pinKeyboard,
@@ -1959,6 +2107,7 @@ private fun PinSetupDialog(
                         confirm = it.filter { ch -> ch.isDigit() }.take(4)
                         mismatch = false
                     },
+                    enabled = !verifyingPin,
                     label = { Text(stringResource(R.string.lock_pin_confirm)) },
                     singleLine = true,
                     keyboardOptions = pinKeyboard,
@@ -1975,7 +2124,8 @@ private fun PinSetupDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = pin.length == 4 && confirm.length == 4 &&
+                enabled = !verifyingPin && !isLockedOut &&
+                    pin.length == 4 && confirm.length == 4 &&
                     (!requireCurrentPin || currentVerified || current.length == 4),
                 onClick = {
                     val trySave = {
@@ -1987,7 +2137,9 @@ private fun PinSetupDialog(
                         }
                     }
                     if (requireCurrentPin && !currentVerified) {
+                        verifyingPin = true
                         onVerifyCurrentPin?.invoke(current) { ok ->
+                            verifyingPin = false
                             if (ok) {
                                 currentVerified = true
                                 trySave()

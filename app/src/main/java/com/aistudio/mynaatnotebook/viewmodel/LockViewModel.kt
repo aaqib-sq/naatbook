@@ -298,6 +298,7 @@ class LockViewModel @Inject constructor(
      * lock screen. Never unlocks.
      */
     suspend fun verifyPin(pin: String): Boolean {
+        if (System.currentTimeMillis() < _lockoutUntilMs.value) return false
         val hash = settingsStore.lockPinHash.first()
         val salt = settingsStore.lockPinSalt.first()
         return if (hash != null && salt != null && PinHash.matches(pin, salt, hash)) {
@@ -350,9 +351,9 @@ class LockViewModel @Inject constructor(
         )
         try {
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(context.getString(R.string.lock_biometric_title))
-                .setSubtitle(context.getString(R.string.lock_biometric_subtitle))
-                .setNegativeButtonText(context.getString(R.string.lock_use_pin_instead))
+                .setTitle(activity.getString(R.string.lock_biometric_title))
+                .setSubtitle(activity.getString(R.string.lock_biometric_subtitle))
+                .setNegativeButtonText(activity.getString(R.string.lock_use_pin_instead))
                 .setAllowedAuthenticators(
                     // STRONG alone = fingerprint (Class 3) only.
                     // REQUIRED: a biometric-only prompt (no DEVICE_CREDENTIAL)
@@ -387,17 +388,32 @@ class LockViewModel @Inject constructor(
         _emergencyWorking.value = true
         _emergencyResult.value = null
         viewModelScope.launch {
+            val localized = com.aistudio.mynaatnotebook.data.LocaleHelper.wrap(context)
             try {
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
                 val result = encryptedBackup.exportEncryptedBackup("NaatBook_emergency_$stamp.enc")
                 result.onSuccess { label ->
                     _emergencyResult.value =
-                        context.getString(R.string.lock_emergency_saved, label)
+                        localized.getString(R.string.lock_emergency_saved, label)
                     statusReporter.show(R.string.lock_emergency_saved_toast)
                 }.onFailure { error ->
-                    _emergencyResult.value = context.getString(
+                    val reasonRes = when {
+                        error is android.security.keystore.UserNotAuthenticatedException ||
+                            error.cause is android.security.keystore.UserNotAuthenticatedException ->
+                            R.string.lock_emergency_error_auth
+                        error is javax.crypto.AEADBadTagException ||
+                            error.cause is javax.crypto.AEADBadTagException ->
+                            R.string.lock_emergency_error_corrupt
+                        error.message?.contains("Android 10", ignoreCase = true) == true ->
+                            R.string.lock_emergency_error_android_10
+                        error.message?.contains("No space", ignoreCase = true) == true ||
+                            error.message?.contains("ENOSPC", ignoreCase = true) == true ->
+                            R.string.status_error_no_space
+                        else -> R.string.status_error_unknown
+                    }
+                    _emergencyResult.value = localized.getString(
                         R.string.lock_emergency_failed,
-                        error.message ?: context.getString(R.string.status_error_unknown)
+                        localized.getString(reasonRes)
                     )
                 }
             } finally {

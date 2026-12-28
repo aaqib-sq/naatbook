@@ -19,27 +19,36 @@ object LocaleHelper {
     private const val SYNC_PREFS = "locale_sync"
     private const val KEY = "app_language"
 
+    // Capture the true device locale once before wrap() overrides Locale.setDefault(),
+    // so switching back to SYSTEM restores date/number formatting cleanly.
+    private val initialSystemLocale: Locale = Locale.getDefault()
+
     fun readChoice(context: Context): String =
         context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
             .getString(KEY, SYSTEM) ?: SYSTEM
 
+    /**
+     * Persists synchronously via commit() so an immediate Activity.recreate()
+     * reads the new language inside attachBaseContext() without racing.
+     */
     fun writeChoice(context: Context, choice: String) {
         context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, choice).apply()
+            .edit().putString(KEY, choice).commit()
     }
 
     /** Returns a locale-wrapped context when the user picked a fixed language.
      *  Layout direction is ALWAYS pinned to LTR: selecting Urdu changes
      *  strings only; the UI structure never mirrors (user decision
-     *  2026-10-15). Pinning here kills the old wandering-direction bug at
-     *  its root — no attachBaseContext path can carry an RTL direction in,
-     *  on cold start or after recreate. */
+     *  2026-10-15). */
     fun wrap(base: Context): Context {
         val choice = readChoice(base)
-        if (choice == SYSTEM) return base
-        // Audit fix L6: the Locale(String) constructor is deprecated;
-        // the choices are BCP-47 tags ("en"/"ur"), so forLanguageTag
-        // is exact here.
+        if (choice == SYSTEM) {
+            Locale.setDefault(initialSystemLocale)
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(initialSystemLocale)
+            config.setLayoutDirection(Locale.ENGLISH)
+            return base.createConfigurationContext(config)
+        }
         val locale = Locale.forLanguageTag(choice)
         Locale.setDefault(locale)
         val config = Configuration(base.resources.configuration)

@@ -75,8 +75,16 @@ class BackupViewModel @Inject constructor(
     private fun friendlyError(error: Throwable): StatusMessage {
         val message = error.message.orEmpty()
         return when {
+            error is android.security.keystore.UserNotAuthenticatedException ||
+                error.cause is android.security.keystore.UserNotAuthenticatedException ->
+                StatusMessage.Res(R.string.lock_emergency_error_auth)
+            error is javax.crypto.AEADBadTagException ||
+                error.cause is javax.crypto.AEADBadTagException ||
+                message.contains("Emergency file", ignoreCase = true) ->
+                StatusMessage.Res(R.string.lock_emergency_error_corrupt)
             error is java.util.zip.ZipException ||
-                message.contains("Invalid backup", ignoreCase = true) ->
+                message.contains("Invalid backup", ignoreCase = true) ||
+                message.contains("integrity check", ignoreCase = true) ->
                 StatusMessage.Res(R.string.status_error_bad_backup)
             message.contains("No space", ignoreCase = true) ||
                 message.contains("ENOSPC", ignoreCase = true) ->
@@ -99,23 +107,19 @@ class BackupViewModel @Inject constructor(
                     _progress.value = p.coerceIn(0f, 1f)
                 }
                 result.onSuccess { exportResult ->
+                    settingsStore.recordBackup(
+                        System.currentTimeMillis(),
+                        uri.lastPathSegment?.substringAfterLast('/')
+                            ?: context.getString(R.string.status_backup_chosen_place)
+                    )
+                    settingsStore.setLastExportUri(uri.toString())
                     statusReporter.showPlural(R.plurals.status_export_success, exportResult.count, exportResult.count)
-                    // Nine-fixes (flaw 3): the backup is saved, but say
-                    // plainly that some audio went missing instead of
-                    // reporting plain success. Same delayed follow-up
-                    // rhythm as the safety-copy / fonts notes.
                     if (exportResult.skippedAudio > 0) {
-                        delay(2_800)
                         statusReporter.showPlural(
                             R.plurals.status_export_audio_skipped,
                             exportResult.skippedAudio, exportResult.skippedAudio
                         )
                     }
-                    settingsStore.recordBackup(
-                        System.currentTimeMillis(),
-                        uri.lastPathSegment?.substringAfterLast('/') ?: "Chosen place"
-                    )
-                    settingsStore.setLastExportUri(uri.toString())
                 }.onFailure {
                     if (isCancelled(it)) {
                         // The partial destination document is already removed
@@ -147,17 +151,14 @@ class BackupViewModel @Inject constructor(
                     _progress.value = p.coerceIn(0f, 1f)
                 }
                 result.onSuccess { (exportResult, label) ->
+                    settingsStore.recordBackup(System.currentTimeMillis(), label)
                     statusReporter.showPlural(R.plurals.status_export_success, exportResult.count, exportResult.count)
-                    // Nine-fixes (flaw 3): same skipped-audio warning as
-                    // the picker export above.
                     if (exportResult.skippedAudio > 0) {
-                        delay(2_800)
                         statusReporter.showPlural(
                             R.plurals.status_export_audio_skipped,
                             exportResult.skippedAudio, exportResult.skippedAudio
                         )
                     }
-                    settingsStore.recordBackup(System.currentTimeMillis(), label)
                 }.onFailure {
                     if (isCancelled(it)) {
                         // The pending MediaStore row is already deleted by the
@@ -185,12 +186,12 @@ class BackupViewModel @Inject constructor(
         _isWorking.value = true
         _operation.value = BackupOp.IMPORT
         _progress.value = 0f
-        // Audit fix: a REPLACE restore deletes the old library (and its audio
-        // files) — if an entry was playing, its mini player used to linger as
-        // a ghost over the new library. Stop playback up front instead.
-        if (mode == ImportMode.REPLACE) playbackController.stop()
         backupJob = viewModelScope.launch {
-            settingsStore.setLastImportUri(uri.toString())
+            val isDriveCache = uri.scheme == "file" &&
+                uri.path?.endsWith("/${DriveSyncManager.RESTORE_ZIP_NAME}") == true
+            if (!isDriveCache) {
+                settingsStore.setLastImportUri(uri.toString())
+            }
             // App lock: temp ZIP for a decrypted emergency file. Declared
             // OUTSIDE try so the finally block below can delete it.
             var decryptedTemp: File? = null
@@ -198,8 +199,6 @@ class BackupViewModel @Inject constructor(
                 // UX batch 1 (Arena S4): a REPLACE wipes the current library
                 // with no undo, so a safety copy of it is saved FIRST. If the
                 // copy cannot be made, the replace does not run at all.
-                // Nine-fixes (flaw 1): Delete-all-data uses the same copy
-                // via BackupManager.exportSafetyCopy — the logic lives there.
                 var safetyPlace: StatusMessage.Res? = null
                 if (mode == ImportMode.REPLACE) {
                     statusReporter.show(R.string.status_safety_copy_making)
@@ -218,6 +217,9 @@ class BackupViewModel @Inject constructor(
                             else R.string.safety_place_app
                         )
                     }
+                    // Stop playback only once safety copy succeeds so a failed
+                    // safety copy leaves listening uninterrupted (B31).
+                    playbackController.stop()
                     _progress.value = 0f
                 }
                 statusReporter.show(R.string.status_importing)

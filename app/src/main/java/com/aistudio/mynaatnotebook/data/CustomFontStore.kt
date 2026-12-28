@@ -21,6 +21,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import com.aistudio.mynaatnotebook.R
+import com.aistudio.mynaatnotebook.ui.theme.FontCategory
+import com.aistudio.mynaatnotebook.ui.theme.FontScriptDetector
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -43,7 +45,8 @@ data class PendingFontImport(
     val tempFile: File,
     val sourceName: String,
     val suggestedName: String,
-    val family: FontFamily
+    val family: FontFamily,
+    val detectedCategories: Set<FontCategory> = emptySet()
 )
 
 /** Outcome of a ZIP batch font import, for the summary messages. */
@@ -119,29 +122,47 @@ class CustomFontStore @Inject constructor(
      * thread per settings change, a visible stall. A replaced file (same
      * path, new bytes) invalidates itself through length/mtime.
      */
-    private data class CachedFamily(val length: Long, val modified: Long, val family: FontFamily?)
+    private data class CachedFamily(
+        val length: Long,
+        val modified: Long,
+        val family: FontFamily?,
+        val categories: Set<FontCategory>
+    )
 
     private val familyCache = java.util.concurrent.ConcurrentHashMap<String, CachedFamily>()
 
-    /** Loads (and thereby validates) a font file as a Compose family. */
-    fun loadFamily(file: File): FontFamily? {
+    private fun loadCached(file: File): CachedFamily? {
         if (!file.isFile) return null
         val key = file.absolutePath
         val length = file.length()
         val modified = file.lastModified()
         familyCache[key]?.let { cached ->
-            if (cached.length == length && cached.modified == modified) return cached.family
+            if (cached.length == length && cached.modified == modified) return cached
         }
-        val loaded = try {
-            Typeface.createFromFile(file)?.let { FontFamily(it) }
+        val typeface = try {
+            Typeface.createFromFile(file)
         } catch (e: RuntimeException) {
             null
         }
-        familyCache[key] = CachedFamily(length, modified, loaded)
+        val loaded = CachedFamily(
+            length = length,
+            modified = modified,
+            family = typeface?.let { FontFamily(it) },
+            categories = typeface?.let { FontScriptDetector.detectCategories(it) } ?: emptySet()
+        )
+        familyCache[key] = loaded
         return loaded
     }
 
+    /** Loads (and thereby validates) a font file as a Compose family. */
+    fun loadFamily(file: File): FontFamily? = loadCached(file)?.family
+
+    /** Returns auto-detected script categories for a font file (cached with its Typeface). */
+    fun loadCategories(file: File): Set<FontCategory> = loadCached(file)?.categories ?: emptySet()
+
     fun familyFor(font: CustomFont): FontFamily? = loadFamily(fileFor(font))
+
+    fun categoriesFor(font: CustomFont): Set<FontCategory> = loadCategories(fileFor(font))
 
     private fun parseRegistry(json: String): List<CustomFont> = try {
         val array = JSONArray(json)
@@ -288,7 +309,8 @@ class CustomFontStore @Inject constructor(
                 sourceName = sourceName,
                 suggestedName = sourceName.substringBeforeLast('.')
                     .replace(Regex("[-_]+"), " ").trim().ifBlank { "My Font" },
-                family = family
+                family = family,
+                detectedCategories = loadCategories(temp)
             )
         } catch (e: Exception) {
             temp.delete()
@@ -296,32 +318,43 @@ class CustomFontStore @Inject constructor(
         }
     }
 
+    private val registryMutex = kotlinx.coroutines.sync.Mutex()
+
     /** Phase 2: move a validated pending import into private storage. */
     suspend fun commitImport(pending: PendingFontImport, name: String): CustomFont =
         withContext(Dispatchers.IO) {
-            val current = fonts.first()
-            if (current.size >= MAX_FONTS) {
-                throw FontImportException(R.string.settings_font_error_limit, listOf(MAX_FONTS))
+            registryMutex.lock()
+            var destination: File? = null
+            try {
+                val current = fonts.first()
+                if (current.size >= MAX_FONTS) {
+                    throw FontImportException(R.string.settings_font_error_limit, listOf(MAX_FONTS))
+                }
+                if (isDuplicate(pending.tempFile, current)) {
+                    pending.tempFile.delete()
+                    throw FontImportException(R.string.settings_font_error_duplicate)
+                }
+                val id = UUID.randomUUID().toString()
+                val ext = pending.tempFile.extension.lowercase()
+                val fileName = "$id.$ext"
+                val dest = File(fontsDir, fileName)
+                if (!pending.tempFile.renameTo(dest)) {
+                    pending.tempFile.copyTo(dest, overwrite = true)
+                    pending.tempFile.delete()
+                }
+                destination = dest
+                val font = CustomFont(
+                    id,
+                    uniqueName(name.trim().ifBlank { pending.suggestedName }, current),
+                    fileName
+                )
+                writeRegistry(current + font)
+                destination = null
+                font
+            } finally {
+                destination?.let { runCatching { it.delete() } }
+                registryMutex.unlock()
             }
-            if (isDuplicate(pending.tempFile, current)) {
-                pending.tempFile.delete()
-                throw FontImportException(R.string.settings_font_error_duplicate)
-            }
-            val id = UUID.randomUUID().toString()
-            val ext = pending.tempFile.extension.lowercase()
-            val fileName = "$id.$ext"
-            val destination = File(fontsDir, fileName)
-            if (!pending.tempFile.renameTo(destination)) {
-                pending.tempFile.copyTo(destination, overwrite = true)
-                pending.tempFile.delete()
-            }
-            val font = CustomFont(
-                id,
-                uniqueName(name.trim().ifBlank { pending.suggestedName }, current),
-                fileName
-            )
-            writeRegistry(current + font)
-            font
         }
 
     fun discardImport(pending: PendingFontImport) {
@@ -413,7 +446,7 @@ class CustomFontStore @Inject constructor(
                             if (count < 0) break
                             total += count
                             if (total > MAX_ZIP_BYTES) {
-                                throw FontImportException(R.string.settings_font_error_too_large)
+                                throw FontImportException(R.string.settings_font_zip_failed)
                             }
                             output.write(buffer, 0, count)
                         }
@@ -525,11 +558,16 @@ class CustomFontStore @Inject constructor(
 
     /** Removes a font; returns the deleted entry so callers can reset choices pointing at it. */
     suspend fun deleteFont(id: String): CustomFont? = withContext(Dispatchers.IO) {
-        val current = fonts.first()
-        val target = current.firstOrNull { it.id == id } ?: return@withContext null
-        fileFor(target).delete()
-        writeRegistry(current - target)
-        target
+        registryMutex.lock()
+        try {
+            val current = fonts.first()
+            val target = current.firstOrNull { it.id == id } ?: return@withContext null
+            writeRegistry(current - target)
+            runCatching { fileFor(target).delete() }
+            target
+        } finally {
+            registryMutex.unlock()
+        }
     }
 
     /**

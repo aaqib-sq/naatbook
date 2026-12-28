@@ -29,6 +29,9 @@ interface NaatDao {
     @Query("SELECT category, COUNT(*) AS count FROM naats GROUP BY category")
     fun getCategoryCounts(): Flow<List<CategoryCount>>
 
+    @Query("SELECT COUNT(*) FROM naats")
+    suspend fun getEntryCount(): Int
+
     // Audit 03 M2: the stored columns are folded in SQL with exactly the
     // rules normalizeSearchText applies to the query (harakat stripped,
     // variant letters folded, ASCII lowered) — a query typed with

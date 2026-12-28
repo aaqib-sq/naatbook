@@ -35,9 +35,16 @@ import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
  * address) and ships inside the app so the screen works fully offline.
  */
 private sealed interface PolicyBlock {
-    data class Heading(@StringRes val res: Int) : PolicyBlock
-    data class Para(@StringRes val res: Int, val args: Array<Any> = emptyArray()) : PolicyBlock
-    data class Bullet(@StringRes val res: Int) : PolicyBlock
+    val stableKey: String
+    data class Heading(@StringRes val res: Int) : PolicyBlock {
+        override val stableKey: String get() = "h_$res"
+    }
+    data class Para(@StringRes val res: Int, val args: List<String> = emptyList()) : PolicyBlock {
+        override val stableKey: String get() = "p_$res"
+    }
+    data class Bullet(@StringRes val res: Int) : PolicyBlock {
+        override val stableKey: String get() = "b_$res"
+    }
 }
 
 private val POLICY_BLOCKS: List<PolicyBlock> = listOf(
@@ -58,7 +65,7 @@ private val POLICY_BLOCKS: List<PolicyBlock> = listOf(
     PolicyBlock.Bullet(R.string.privacy_b_perm_net),
     PolicyBlock.Bullet(R.string.privacy_b_perm_mic),
     PolicyBlock.Heading(R.string.privacy_h_contact),
-    PolicyBlock.Para(R.string.privacy_p_contact, arrayOf<Any>(SUPPORT_EMAIL)),
+    PolicyBlock.Para(R.string.privacy_p_contact, listOf(SUPPORT_EMAIL)),
 )
 
 @Composable
@@ -110,7 +117,7 @@ fun PrivacyPolicyScreen(onBack: () -> Unit) {
                 .testTag("privacy_body_list")
         ) {
             item { Spacer(modifier = Modifier.height(8.dp)) }
-            items(POLICY_BLOCKS, key = { it.hashCode() }) { block ->
+            items(POLICY_BLOCKS, key = { it.stableKey }) { block ->
                 when (block) {
                     is PolicyBlock.Heading -> {
                         Spacer(modifier = Modifier.height(18.dp))
@@ -124,7 +131,7 @@ fun PrivacyPolicyScreen(onBack: () -> Unit) {
                     }
                     is PolicyBlock.Para -> {
                         Text(
-                            text = stringResource(block.res, *block.args),
+                            text = stringResource(block.res, *block.args.toTypedArray()),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )

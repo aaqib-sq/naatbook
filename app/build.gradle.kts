@@ -13,8 +13,8 @@ android {
     applicationId = "com.aaqib.naatbook"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "1.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -139,6 +139,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.play.services.auth)
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   testImplementation(libs.androidx.compose.ui.test.junit4)

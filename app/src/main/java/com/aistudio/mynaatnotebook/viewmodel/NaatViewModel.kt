@@ -273,6 +273,24 @@ class NaatViewModel @Inject constructor(
     private val _showFavoritesOnly = MutableStateFlow(false)
     val showFavoritesOnly: StateFlow<Boolean> = _showFavoritesOnly.asStateFlow()
 
+    /**
+     * Dedicated search mode (owner order 2026-12-21, Instagram-style):
+     * tapping the search pill leaves the library behind and opens a
+     * clean search screen; Back / the back arrow exits it, clears the
+     * query, and restores the library exactly as it was (folder,
+     * favorites filter and scroll positions all live outside this flag,
+     * so nothing else needs restoring). Opening an entry from the
+     * results and coming back lands in search mode with the query kept.
+     */
+    private val _searchMode = MutableStateFlow(false)
+    val searchMode: StateFlow<Boolean> = _searchMode.asStateFlow()
+    fun enterSearchMode() { _searchMode.value = true }
+    fun exitSearchMode() {
+        _searchMode.value = false
+        _searchQuery.value = ""
+        _searchWholeLibrary.value = false
+    }
+
     private val _searchWholeLibrary = MutableStateFlow(false)
     /** Search-scope escape: while true, an active search ignores the folder. */
     val searchWholeLibrary: StateFlow<Boolean> = _searchWholeLibrary.asStateFlow()
@@ -288,6 +306,7 @@ class NaatViewModel @Inject constructor(
 
     /** Returns the Library tab to its root view: no folder, no filter, no search text. */
     fun resetLibraryToHome() {
+        _searchMode.value = false
         _selectedFolder.value = null
         _showFavoritesOnly.value = false
         _searchQuery.value = ""
@@ -691,6 +710,12 @@ class NaatViewModel @Inject constructor(
         }
         keptDraftPending = false
         _keptDraftInfo.value = null
+        // Restore activeRecordingFile so AddNaatScreen shows the ready take,
+        // preview, Discard, Re-record, and replacement warning accurately.
+        val keptRecording = draft.finishedRecordingPath?.let { path ->
+            File(path).takeIf { it.isFile && it.length() > 0L }
+        }
+        _activeRecordingFile.value = keptRecording
         // Un-park on resume: from here the draft is a live editor draft
         // again, so a later crash must restore it as a crash draft (editor
         // reopens), not as a parked one.

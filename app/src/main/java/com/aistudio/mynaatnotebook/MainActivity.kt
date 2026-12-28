@@ -17,11 +17,15 @@ import com.aistudio.mynaatnotebook.viewmodel.DriveViewModel
 import com.aistudio.mynaatnotebook.viewmodel.LockViewModel
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
 import com.aistudio.mynaatnotebook.viewmodel.SettingsViewModel
+import com.aistudio.mynaatnotebook.viewmodel.StatusReporter
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 // FragmentActivity (not plain ComponentActivity): BiometricPrompt requires it.
 class MainActivity : FragmentActivity() {
+
+  @Inject lateinit var statusReporter: StatusReporter
 
   private val viewModel: NaatViewModel by viewModels()
   private val settingsViewModel: SettingsViewModel by viewModels()
@@ -58,6 +62,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onStart() {
     super.onStart()
+    statusReporter.onActivityStarted()
     // Drive auto-sync (opt-in): uploads a fresh backup only when the
     // library changed since the last sync; a no-op otherwise.
     driveViewModel.maybeAutoSync()
@@ -65,6 +70,7 @@ class MainActivity : FragmentActivity() {
 
   override fun onStop() {
     super.onStop()
+    statusReporter.onActivityStopped()
     // Don't release audio on rotation/config changes — only on real backgrounding
     if (!isChangingConfigurations) {
       viewModel.onAppBackgrounded()

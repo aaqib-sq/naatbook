@@ -103,7 +103,10 @@ import com.aistudio.mynaatnotebook.ui.components.RecordingVuMeter
 import com.aistudio.mynaatnotebook.ui.components.formatTime
 import com.aistudio.mynaatnotebook.ui.components.usesArabicScript
 import com.aistudio.mynaatnotebook.ui.theme.secondaryTextColor
-import com.aistudio.mynaatnotebook.ui.theme.HighContrastRed
+import com.aistudio.mynaatnotebook.ui.theme.destructiveTextColor
+import com.aistudio.mynaatnotebook.ui.components.flatBorder
+import com.aistudio.mynaatnotebook.ui.components.pressScale
+import androidx.compose.ui.text.style.TextDirection
 import com.aistudio.mynaatnotebook.ui.theme.NastaliqFamily
 import com.aistudio.mynaatnotebook.viewmodel.EditorAttachmentDraft
 import com.aistudio.mynaatnotebook.viewmodel.NaatViewModel
@@ -205,6 +208,19 @@ private fun EditorMetadataSection(
     val context = LocalContext.current
     val metadata by viewModel.editorMetadata.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val globalReaderFont by settingsViewModel.readerFont.collectAsStateWithLifecycle()
+    val globalTitleFont by settingsViewModel.titleFont.collectAsStateWithLifecycle()
+    val customFamilies by settingsViewModel.customFamilies.collectAsStateWithLifecycle()
+    val editorTitleFamily = FontChoices.resolveTitle(
+        FontChoices.effectiveTitleChoice(metadata.titleFontOverride, globalTitleFont),
+        usesArabicScript(metadata.title),
+        customFamilies
+    )
+    val editorLyricsFamily = FontChoices.resolveReader(
+        FontChoices.effectiveReaderChoice(metadata.readerFontOverride, globalReaderFont),
+        usesArabicScript(metadata.lyrics),
+        customFamilies
+    )
     val lyricsDictationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -229,6 +245,10 @@ private fun EditorMetadataSection(
                 value = metadata.title,
                 onValueChange = { value -> viewModel.updateDraft { it.copy(title = limitTitleWords(value)) } },
                 label = { Text(stringResource(R.string.editor_title_label)) },
+                textStyle = LocalTextStyle.current.copy(
+                    fontFamily = editorTitleFamily,
+                    textDirection = TextDirection.Content
+                ),
                 modifier = Modifier.fillMaxWidth().testTag("add_naat_title"),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 singleLine = true,
@@ -240,6 +260,9 @@ private fun EditorMetadataSection(
                 value = metadata.poet,
                 onValueChange = { value -> viewModel.updateDraft { it.copy(poet = value.replace("\n", " ").replace("\r", " ")) } },
                 label = { Text(stringResource(R.string.editor_poet_label)) },
+                textStyle = LocalTextStyle.current.copy(
+                    textDirection = TextDirection.Content
+                ),
                 modifier = Modifier.fillMaxWidth().testTag("add_naat_poet"),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                 singleLine = true,
@@ -321,8 +344,9 @@ private fun EditorMetadataSection(
                 onValueChange = { value -> viewModel.updateDraft { it.copy(lyrics = value) } },
                 placeholder = { Text(stringResource(R.string.editor_lyrics_hint)) },
                 textStyle = LocalTextStyle.current.copy(
-                    fontFamily = if (usesArabicScript(metadata.lyrics)) NastaliqFamily else FontFamily.Default,
-                    lineHeight = if (usesArabicScript(metadata.lyrics)) 32.sp else LocalTextStyle.current.lineHeight
+                    fontFamily = editorLyricsFamily,
+                    lineHeight = if (usesArabicScript(metadata.lyrics)) 32.sp else LocalTextStyle.current.lineHeight,
+                    textDirection = TextDirection.Content
                 ),
                 trailingIcon = {
                     IconButton(
@@ -399,6 +423,7 @@ private fun EntryFontRowView(
     val globalTitleFont by settingsViewModel.titleFont.collectAsStateWithLifecycle()
     val customFonts by settingsViewModel.customFonts.collectAsStateWithLifecycle()
     val customFamilies by settingsViewModel.customFamilies.collectAsStateWithLifecycle()
+    val customFontCategories by settingsViewModel.customFontCategories.collectAsStateWithLifecycle()
     var showPicker by remember { mutableStateOf(false) }
 
     val isLyrics = row == EntryFontRow.LYRICS
@@ -467,6 +492,7 @@ private fun EntryFontRowView(
             currentChoice = override ?: FONT_FOLLOW_SETTINGS,
             customFonts = customFonts,
             customFamilies = customFamilies,
+            customFontCategories = customFontCategories,
             onPick = { choice ->
                 val chosen = if (choice == FONT_FOLLOW_SETTINGS) null else choice
                 viewModel.updateDraft {
@@ -488,22 +514,18 @@ private fun EntryFontRowView(
     }
 }
 
-/** The editor's grouped-section card, matching the audio card's styling. */
+/** The editor's grouped-section card, unified with app-wide 16dp opaque flatBorder cards (I3). */
 @Composable
 private fun EditorSectionCard(content: @Composable ColumnScope.() -> Unit) {
+    val cardShape = RoundedCornerShape(16.dp)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
+            .flatBorder(cardShape),
         colors = CardDefaults.cardColors(
-            // Audit 04 L5: at 20% the dark surfaceVariant (#121212) all but
-            // vanishes on the black background, leaving the card's boundary
-            // to the outline alone. Dark schemes get a stronger fill.
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-                alpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.6f else 0.2f
-            )
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
         ),
-        shape = RoundedCornerShape(8.dp)
+        shape = cardShape
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -540,7 +562,7 @@ private fun borderlessFieldColors(): TextFieldColors = TextFieldDefaults.colors(
     errorIndicatorColor = Color.Transparent
 )
 
-/** One folder choice in the editor's chip row. */
+/** One folder choice in the editor's chip row (48dp touch target, clipped ripple, pressScale). */
 @Composable
 private fun FolderChip(
     label: String,
@@ -549,14 +571,23 @@ private fun FolderChip(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .pressScale(interaction)
+            .clip(shape)
             .then(
                 if (selected) Modifier.background(MaterialTheme.colorScheme.onBackground, shape)
                 else Modifier.border(1.dp, MaterialTheme.colorScheme.outline, shape)
             )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag("folder_chip_$label"),
         contentAlignment = Alignment.Center
     ) {
@@ -618,7 +649,7 @@ private fun RemoveAudioConfirmDialog(
             TextButton(
                 onClick = onConfirm,
                 modifier = Modifier.testTag("remove_audio_confirm")
-            ) { Text(confirmText, color = HighContrastRed) }
+            ) { Text(confirmText, color = destructiveTextColor()) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
@@ -686,16 +717,30 @@ private fun EditorAudioSection(viewModel: NaatViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.editor_dual_audio_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        val audioCardShape = RoundedCornerShape(16.dp)
         Card(
-            modifier = Modifier.fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .flatBorder(audioCardShape),
+            shape = audioCardShape,
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
             )
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExistingAttachments(attachments, activeRecordingFile != null, viewModel)
-                HorizontalDivider()
+                val hasVisibleExisting = listOf(
+                    Triple(attachments.existingAudioType, attachments.existingAudioPath, false),
+                    Triple(attachments.existingSecondaryAudioType, attachments.existingSecondaryAudioPath, true)
+                ).any { (type, path, secondary) ->
+                    val removed = if (secondary) attachments.existingSecondaryAudioRemoved else attachments.existingAudioRemoved
+                    val replaced = (type == "recorded" && activeRecordingFile != null) ||
+                        (type == "local_file" && attachments.newAttachmentPath != null)
+                    type != "none" && path != null && !removed && !replaced
+                }
+                if (hasVisibleExisting) {
+                    ExistingAttachments(attachments, activeRecordingFile != null, viewModel)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                }
                 RecorderControls(
                     viewModel = viewModel,
                     onBrowseClick = { audioPicker.launch("audio/*") },
@@ -718,7 +763,7 @@ private fun EditorAudioSection(viewModel: NaatViewModel) {
                         )
                         AudioAttachmentPreview(path, viewModel)
                         IconButton(onClick = { confirmRemoveFilePath = path }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_linked_cd), tint = HighContrastRed)
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_linked_cd), tint = destructiveTextColor())
                         }
                     }
                 }
@@ -785,7 +830,7 @@ private fun ExistingAttachments(
                 }
                 AudioAttachmentPreview(path, viewModel)
                 IconButton(onClick = { confirmRemove = secondary }) {
-                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_attachment_cd), tint = HighContrastRed)
+                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.editor_remove_attachment_cd), tint = destructiveTextColor())
                 }
             }
         }
@@ -898,7 +943,7 @@ private fun RecorderControls(
                 ) { Text(if (state == RecordingState.RECORDING) stringResource(R.string.common_pause) else stringResource(R.string.editor_resume)) }
                 Button(
                     onClick = viewModel::stopRecording,
-                    colors = ButtonDefaults.buttonColors(containerColor = HighContrastRed),
+                    colors = ButtonDefaults.buttonColors(containerColor = destructiveTextColor()),
                     modifier = Modifier.testTag("stop_recording_btn")
                 ) { Text(stringResource(R.string.editor_finish)) }
             }
@@ -906,7 +951,7 @@ private fun RecorderControls(
                 Icon(
                     if (state == RecordingState.RECORDING) Icons.Default.FiberManualRecord else Icons.Default.Pause,
                     contentDescription = null,
-                    tint = if (state == RecordingState.RECORDING) HighContrastRed else secondaryTextColor(),
+                    tint = if (state == RecordingState.RECORDING) destructiveTextColor() else secondaryTextColor(),
                     modifier = Modifier.size(14.dp)
                 )
                 Text(formatTime(elapsed.toInt()), fontWeight = FontWeight.Bold,
@@ -980,7 +1025,7 @@ private fun RecorderControls(
                     TextButton(
                         onClick = { confirmDiscard = true },
                         modifier = Modifier.testTag("discard_recording_btn")
-                    ) { Text(stringResource(R.string.common_discard), color = HighContrastRed) }
+                    ) { Text(stringResource(R.string.common_discard), color = destructiveTextColor()) }
                     IconButton(
                         // Audit fix: re-record used to call startRecording
                         // directly, silently deleting the finished take. It now
